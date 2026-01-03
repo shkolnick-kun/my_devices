@@ -1,0 +1,17 @@
+
+#Делаем файлы исполняемыми
+sudo chmod +x /opt/brightness/*.py
+
+#Запускаем init
+sudo /opt/brightness/init.py
+
+# Разрешаем всем пользователям читать и записывать файлы яркости
+sudo chmod 666 /opt/brightness/value.txt
+sudo chmod 666 /opt/brightness/output.txt
+
+# Устанавливаем корректного владельца
+sudo chown :users /opt/brightness/value.txt /opt/brightness/output.txt
+
+sudo dconf update
+
+sudo cp /etc/dconf/profile/user /etc/skel/.config/dconf/profile/
