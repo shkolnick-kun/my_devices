@@ -71,15 +71,25 @@ def get_logged_in_users():
     users = set()
     try:
         import utmp
-        for u in utmp.UtmpFile():
-            if u.ut_type == utmp.USER_PROCESS:
-                users.add(u.ut_user)
-    except ImportError:
+        from UTMPCONST import USER_PROCESS
+        rec = utmp.UtmpRecord()
+        rec.setutent()
+        while True:
+            entry = rec.getutent_dict()
+            if not entry:
+                break
+            if entry.get("ut_type") == USER_PROCESS:
+                users.add(entry.get("ut_user"))
+        rec.endutent()
+    except Exception:
+        # Fallback: who
         try:
             out = subprocess.check_output(["who"], text=True)
             for line in out.splitlines():
-                if line.strip(): users.add(line.split()[0])
-        except: pass
+                if line.strip():
+                    users.add(line.split()[0])
+        except Exception:
+            pass
     return users
 
 def get_display_env(username):
