@@ -242,6 +242,7 @@ def main_loop():
     state = load_state()
     last_notify = {}
     warned = set()
+    prev_logged = set()
 
     while True:
         now = datetime.datetime.now()
@@ -249,46 +250,66 @@ def main_loop():
         if state.get("date") != today:
             state = {"date": today, "usage": {}}
             save_state(state)
-            # Сброс EXTRA в конфиге
             rules = load_conf()
-            for r in rules: r["extra"] = 0
+            for r in rules:
+                r["extra"] = 0
             save_conf(rules)
 
         logged = get_logged_in_users()
+
+        # Reset warned for users who just logged in again
+        for user in logged:
+            if user not in prev_logged:
+                warned.discard(user)
+                last_notify.pop(user, None)
+        prev_logged = logged
+
+        # Drop warned for users who are offline
+        warned &= logged
+
         rules = load_conf()
 
         for r in rules:
             for user in r["users"]:
-                if user == "*": continue
+                if user == "*":
+                    continue
                 if user not in logged:
                     continue
                 usage = state["usage"].get(user, 0)
-                # Дневной лимит
+
                 if r["maxday"] > 0 and usage >= r["maxday"] + r["extra"]:
                     if user not in warned:
-                        send_notify(user, "Лимит времени", f"Дневной лимит исчерпан. Выход через {r['warn']} мин.")
+                        send_notify(user, "Time limit",
+                                    f"Daily limit reached. Logout in {r['warn']} min.")
                         warned.add(user)
-                        threading.Timer(r["warn"] * 60, lambda u=user: terminate_session(u)).start()
+                        threading.Timer(
+                            r["warn"] * 60,
+                            lambda u=user: terminate_session(u)
+                        ).start()
                     continue
-                # Idle
+
                 if r["maxidle"] > 0:
                     idle = get_idle_minutes(user)
                     if idle is not None and idle >= r["maxidle"]:
                         if user not in warned:
-                            send_notify(user, "Бездействие", f"Сеанс будет завершён через {r['warn']} мин.")
+                            send_notify(user, "Idle",
+                                        f"Session will end in {r['warn']} min.")
                             warned.add(user)
-                            threading.Timer(r["warn"] * 60, lambda u=user: terminate_session(u)).start()
+                            threading.Timer(
+                                r["warn"] * 60,
+                                lambda u=user: terminate_session(u)
+                            ).start()
                         continue
-                # Периодические уведомления
+
                 if r["notify"] > 0 and r["maxday"] > 0:
                     last = last_notify.get(user, 0)
                     if time.time() - last >= r["notify"] * 60:
                         remain = r["maxday"] + r["extra"] - usage
-                        send_notify(user, "Осталось времени", f"{int(remain)} мин.")
+                        send_notify(user, "Time left", f"{int(remain)} min.")
                         last_notify[user] = time.time()
-                # Инкремент использования (только если сеанс активен)
+
                 state["usage"][user] = usage + 1
-                warned.discard(user)  # если время добавили, снимаем предупреждение
+                warned.discard(user)
 
         save_state(state)
         time.sleep(60)
