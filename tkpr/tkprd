@@ -93,28 +93,43 @@ def get_logged_in_users():
     return users
 
 def get_display_env(username):
-    """Найти DISPLAY и XAUTHORITY для пользователя."""
+    """Find DISPLAY, XAUTHORITY and DBUS_SESSION_BUS_ADDRESS for a user's
+    graphical session by scanning /proc/<pid>/environ of the user's processes."""
     try:
         uid = pwd.getpwnam(username).pw_uid
     except KeyError:
         return None
-    # Ищем процесс сеанса (xfce4-session, lightdm, startxfce4)
+
+    best = None
     for pid in os.listdir("/proc"):
-        if not pid.isdigit(): continue
+        if not pid.isdigit():
+            continue
         try:
-            if os.stat(f"/proc/{pid}").st_uid != uid: continue
-            cmdline = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\x00", b" ").decode(errors="ignore")
-            if any(k in cmdline for k in ["xfce4-session", "startxfce4", "lightdm", "slim", "Xorg"]):
-                environ = open(f"/proc/{pid}/environ", "rb").read().split(b"\x00")
-                env = {}
-                for e in environ:
-                    if b"=" in e:
-                        k, v = e.split(b"=", 1)
-                        env[k.decode()] = v.decode(errors="ignore")
-                if "DISPLAY" in env and "XAUTHORITY" in env:
-                    return env
-        except: pass
-    return None
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            raw = open(f"/proc/{pid}/environ", "rb").read()
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+
+        env = {}
+        for item in raw.split(b"\x00"):
+            if b"=" in item:
+                k, v = item.split(b"=", 1)
+                env[k.decode(errors="ignore")] = v.decode(errors="ignore")
+
+        if "DISPLAY" in env and "XAUTHORITY" in env:
+            candidate = {
+                "DISPLAY": env["DISPLAY"],
+                "XAUTHORITY": env["XAUTHORITY"],
+                "DBUS_SESSION_BUS_ADDRESS": env.get("DBUS_SESSION_BUS_ADDRESS", ""),
+            }
+            # Prefer a process that also has a D-Bus address.
+            if candidate["DBUS_SESSION_BUS_ADDRESS"]:
+                return candidate
+            if best is None:
+                best = candidate
+
+    return best
 
 def get_idle_minutes(username):
     env = get_display_env(username)
