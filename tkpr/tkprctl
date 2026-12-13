@@ -30,14 +30,64 @@ def send(req):
     s.close()
     return json.loads(data)
 
+def usage():
+    print("Usage:")
+    print("  tkprctl list")
+    print("  tkprctl add-extra USER MINUTES")
+    print("")
+    print("Note: NOTIFY is a config field. Edit /etc/tkpr/tkpr.conf")
+    print("      to change the periodic notification interval.")
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: tkprctl list | add-extra USER MIN | set-notify USER VAL")
+        usage()
         sys.exit(1)
+
     cmd = sys.argv[1]
+
     if cmd == "list":
-        print(json.dumps(send({"cmd": "list"}), indent=2, ensure_ascii=False))
+        resp = send({"cmd": "list"})
+        if not resp.get("ok"):
+            print(f"Error: {resp.get('error', 'unknown')}", file=sys.stderr)
+            sys.exit(1)
+        users = resp.get("users", [])
+        if not users:
+            print("No users configured.")
+            sys.exit(0)
+        for u in users:
+            quota = u["maxday"] + u["extra"] if u["maxday"] > 0 else None
+            if quota is not None:
+                remain = max(0, quota - u["usage"])
+                print(f"{u['user']}: used {u['usage']} min, "
+                      f"extra {u['extra']} min, "
+                      f"remaining {remain} min "
+                      f"(limit {u['maxday']} min, "
+                      f"warn {u['warn']} min, "
+                      f"notify {u['notify']} min, "
+                      f"idle {u['maxidle']} min)")
+            else:
+                print(f"{u['user']}: used {u['usage']} min, "
+                      f"extra {u['extra']} min, no daily limit "
+                      f"(warn {u['warn']} min, "
+                      f"notify {u['notify']} min, "
+                      f"idle {u['maxidle']} min)")
+
     elif cmd == "add-extra":
-        print(send({"cmd": "add_extra", "user": sys.argv[2], "minutes": int(sys.argv[3])}))
-    elif cmd == "set-notify":
-        print(send({"cmd": "set_notify", "user": sys.argv[2], "value": int(sys.argv[3])}))
+        if len(sys.argv) != 4:
+            print("Usage: tkprctl add-extra USER MINUTES", file=sys.stderr)
+            sys.exit(1)
+        try:
+            mins = int(sys.argv[3])
+        except ValueError:
+            print("MINUTES must be an integer", file=sys.stderr)
+            sys.exit(1)
+        resp = send({"cmd": "add_extra", "user": sys.argv[2], "minutes": mins})
+        if not resp.get("ok"):
+            print(f"Error: {resp.get('error', 'unknown')}", file=sys.stderr)
+            sys.exit(1)
+        print(f"OK: {sys.argv[2]} now has {resp['extra']} bonus minutes today.")
+
+    else:
+        print(f"Unknown command: {cmd}", file=sys.stderr)
+        usage()
+        sys.exit(1)

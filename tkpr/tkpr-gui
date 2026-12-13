@@ -21,62 +21,109 @@
 import sys, json, subprocess
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QListWidget, QPushButton, QLabel,
-                             QSpinBox, QMessageBox, QInputDialog)
+                             QInputDialog, QMessageBox)
 from PyQt5.QtCore import QTimer
 
 def call_tkprctl(args):
     try:
-        out = subprocess.check_output(["pkexec", "tkprctl"] + args, text=True, timeout=10)
-        return json.loads(out) if args[0] == "list" else out
+        out = subprocess.check_output(
+            ["pkexec", "tkprctl"] + args,
+            text=True, timeout=10, stderr=subprocess.PIPE,
+        )
+        return out
+    except subprocess.CalledProcessError as e:
+        return {"error": e.stderr.strip() or f"exit code {e.returncode}"}
+    except Exception as e:
+        return {"error": str(e)}
+
+def call_tkprctl_json(args):
+    """Call tkprctl with --json and return parsed dict, or {'error': ...}."""
+    try:
+        out = subprocess.check_output(
+            ["pkexec", "tkprctl", "--json"] + args,
+            text=True, timeout=10, stderr=subprocess.PIPE,
+        )
+        return json.loads(out)
+    except subprocess.CalledProcessError as e:
+        return {"error": e.stderr.strip() or f"exit code {e.returncode}"}
+    except json.JSONDecodeError as e:
+        return {"error": f"bad JSON from tkprctl: {e}"}
     except Exception as e:
         return {"error": str(e)}
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Tkpr — Родительский контроль")
-        self.resize(500, 400)
+        self.setWindowTitle("Tkpr - Parental Control")
+        self.resize(560, 400)
         central = QWidget()
         layout = QVBoxLayout()
+
         self.list = QListWidget()
-        layout.addWidget(QLabel("Пользователи:"))
+        layout.addWidget(QLabel("Users:"))
         layout.addWidget(self.list)
+
         hbox = QHBoxLayout()
-        self.btn_add = QPushButton("+30 мин")
+        self.btn_add = QPushButton("+30 min")
         self.btn_add.clicked.connect(self.add_time)
-        self.btn_refresh = QPushButton("Обновить")
+        self.btn_refresh = QPushButton("Refresh")
         self.btn_refresh.clicked.connect(self.refresh)
         hbox.addWidget(self.btn_add)
         hbox.addWidget(self.btn_refresh)
         layout.addLayout(hbox)
+
         self.status = QLabel("")
+        self.status.setWordWrap(True)
         layout.addWidget(self.status)
+
         central.setLayout(layout)
         self.setCentralWidget(central)
+
         self.refresh()
         self.timer = QTimer()
         self.timer.timeout.connect(self.refresh)
         self.timer.start(30000)
 
     def refresh(self):
-        data = call_tkprctl(["list"])
+        data = call_tkprctl_json(["list"])
         if not isinstance(data, dict) or not data.get("ok"):
-            self.status.setText(f"Ошибка: {data}")
+            self.status.setText(f"Error: {data.get('error', data)}")
             return
         self.list.clear()
-        for u in data.get("users", []):
-            remain = u["maxday"] + u["extra"] - u["usage"]
-            self.list.addItem(f"{u['user']} — осталось {remain} мин (исп. {u['usage']})")
+        users = data.get("users", [])
+        if not users:
+            self.status.setText("No users configured in /etc/tkpr/tkpr.conf")
+            return
+        for u in users:
+            quota = u["maxday"] + u["extra"] if u["maxday"] > 0 else None
+            if quota is not None:
+                remain = max(0, quota - u["usage"])
+                text = (f"{u['user']}: {remain} min left "
+                        f"(used {u['usage']}, extra {u['extra']}, "
+                        f"limit {u['maxday']})")
+            else:
+                text = (f"{u['user']}: no daily limit "
+                        f"(used {u['usage']}, extra {u['extra']})")
+            self.list.addItem(text)
+        self.status.setText("")
 
     def add_time(self):
         item = self.list.currentItem()
-        if not item: return
-        user = item.text().split(" — ")[0]
-        mins, ok = QInputDialog.getInt(self, "Добавить время", "Минуты:", 30, 1, 180)
-        if ok:
-            out = call_tkprctl(["add-extra", user, str(mins)])
-            self.status.setText(str(out))
-            self.refresh()
+        if not item:
+            self.status.setText("Select a user first.")
+            return
+        user = item.text().split(":")[0].strip()
+        mins, ok = QInputDialog.getInt(
+            self, "Add bonus time", "Minutes:", 30, 1, 600
+        )
+        if not ok:
+            return
+        out = call_tkprctl(["add-extra", user, str(mins)])
+        if isinstance(out, dict) and out.get("error"):
+            self.status.setText(f"Error: {out['error']}")
+            return
+        self.status.setText(str(out).strip())
+        self.refresh()
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
