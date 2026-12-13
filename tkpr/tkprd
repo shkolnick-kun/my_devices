@@ -410,6 +410,7 @@ def socket_server(state_ref):
     except KeyError:
         pass
     srv.listen(5)
+
     while True:
         conn, _ = srv.accept()
         try:
@@ -417,27 +418,33 @@ def socket_server(state_ref):
             req = json.loads(data)
             cmd = req.get("cmd")
             resp = {"ok": False}
-            state = load_state()
+
             if cmd == "list":
+                state = load_state()
                 rules = load_conf()
-                users = {}
+                users = []
+                seen = set()
                 for r in rules:
                     for u in r["users"]:
-                        if u == "*":
+                        if u == "*" or u in seen:
                             continue
+                        seen.add(u)
                         us = user_state(state, u)
-                        users[u] = {
+                        users.append({
+                            "user": u,
                             "usage": us["usage"],
                             "extra": us["extra"],
                             "maxday": r["maxday"],
                             "warn": r["warn"],
                             "notify": r["notify"],
                             "maxidle": r["maxidle"],
-                        }
+                        })
                 resp = {"ok": True, "users": users}
+
             elif cmd == "add_extra":
                 user = req["user"]
                 mins = int(req["minutes"])
+                state = load_state()
                 us = user_state(state, user)
                 us["extra"] = max(0, us["extra"] + mins)
                 save_state(state)
@@ -447,9 +454,14 @@ def socket_server(state_ref):
                     us2 = user_state(state_ref[0], user)
                     us2["extra"] = us["extra"]
                 resp = {"ok": True, "extra": us["extra"]}
+
             elif cmd == "set_notify":
                 resp = {"ok": False,
                         "error": "NOTIFY is a config field; edit tkpr.conf"}
+
+            else:
+                resp = {"ok": False, "error": f"unknown command: {cmd!r}"}
+
             conn.send(json.dumps(resp).encode())
         except Exception as e:
             try:
