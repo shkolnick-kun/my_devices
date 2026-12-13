@@ -18,83 +18,139 @@
 # License along with this program.  If not, see
 # <https://www.gnu.org/licenses/>.
 
-import sys, json, subprocess
-from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
-                             QHBoxLayout, QListWidget, QPushButton, QLabel,
-                             QInputDialog, QMessageBox)
+import os, sys, json, socket, re
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QListWidget, QPushButton, QLabel, QInputDialog, QTabWidget,
+    QTableWidget, QTableWidgetItem, QMessageBox, QHeaderView,
+    QAbstractItemView,
+)
 from PyQt5.QtCore import QTimer
 
-def call_tkprctl(args):
-    try:
-        out = subprocess.check_output(
-            ["pkexec", "tkprctl"] + args,
-            text=True, timeout=10, stderr=subprocess.PIPE,
-        )
-        return out
-    except subprocess.CalledProcessError as e:
-        return {"error": e.stderr.strip() or f"exit code {e.returncode}"}
-    except Exception as e:
-        return {"error": str(e)}
+SOCK = "/run/tkpr.sock"
+CONF = "/etc/tkpr/tkpr.conf"
 
-def call_tkprctl_json(args):
-    """Call tkprctl with --json and return parsed dict, or {'error': ...}."""
-    try:
-        out = subprocess.check_output(
-            ["pkexec", "tkprctl", "--json"] + args,
-            text=True, timeout=10, stderr=subprocess.PIPE,
-        )
-        return json.loads(out)
-    except subprocess.CalledProcessError as e:
-        return {"error": e.stderr.strip() or f"exit code {e.returncode}"}
-    except json.JSONDecodeError as e:
-        return {"error": f"bad JSON from tkprctl: {e}"}
-    except Exception as e:
-        return {"error": str(e)}
+# --- Socket ---
+def send(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(SOCK)
+    s.send(json.dumps(req).encode())
+    data = s.recv(65536).decode()
+    s.close()
+    return json.loads(data)
 
-class MainWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle("Tkpr - Parental Control")
-        self.resize(560, 400)
-        central = QWidget()
+# --- Config parsing ---
+DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+
+def parse_times(times_str):
+    """Parse a TIMES field. Return (days_part, intervals) or None."""
+    parts = times_str.split()
+    if not parts:
+        return None
+    days_part = parts[0]
+    if days_part not in ("Al", "Wk"):
+        for d in days_part.split(","):
+            if d not in DAYS:
+                return None
+    intervals = []
+    if len(parts) > 1:
+        for iv in parts[1].split(","):
+            m = re.fullmatch(r"(\d{2})(\d{2})-(\d{2})(\d{2})", iv)
+            if not m:
+                return None
+            sh, sm, eh, em = map(int, m.groups())
+            if not (0 <= sh < 24 and 0 <= sm < 60 and 0 <= eh < 24 and 0 <= em < 60):
+                return None
+            intervals.append(iv)
+    return days_part, intervals
+
+def validate_rule(times, users, maxidle, maxday, warn, notify):
+    """Return None if valid, else an error string."""
+    if not users.strip():
+        return "USERS must not be empty"
+    for u in users.split(","):
+        if not u.strip():
+            return "USERS contains an empty entry"
+    p = parse_times(times)
+    if p is None:
+        return "TIMES: invalid format (use 'Al', 'Wk', 'Mo,Tu' etc., optional 'HHMM-HHMM' intervals)"
+    for name, val in (("MAXIDLE", maxidle), ("MAXDAY", maxday),
+                      ("WARN", warn), ("NOTIFY", notify)):
+        try:
+            n = int(val)
+        except ValueError:
+            return f"{name} must be an integer"
+        if n < 0:
+            return f"{name} must be >= 0"
+    if int(warn) < 1:
+        return "WARN must be >= 1"
+    return None
+
+def read_rules():
+    """Read /etc/tkpr/tkpr.conf. Return list of (times, users, maxidle, maxday, warn, notify)."""
+    rules = []
+    try:
+        with open(CONF) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split(":")
+                if len(parts) < 6:
+                    continue
+                rules.append(tuple(parts[:6]))
+    except FileNotFoundError:
+        pass
+    return rules
+
+def write_rules(rules, header):
+    """Write rules to /etc/tkpr/tkpr.conf atomically."""
+    text = header.rstrip() + "\n\n"
+    for r in rules:
+        text += ":".join(str(x) for x in r) + "\n"
+    tmp = CONF + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, CONF)
+
+# --- Users tab ---
+class UsersTab(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
         layout = QVBoxLayout()
-
         self.list = QListWidget()
         layout.addWidget(QLabel("Users:"))
         layout.addWidget(self.list)
 
         hbox = QHBoxLayout()
         self.btn_add = QPushButton("+30 min")
-        self.btn_add.clicked.connect(self.add_time)
+        self.btn_add.clicked.connect(lambda: self.change_extra(30))
+        self.btn_sub = QPushButton("-10 min")
+        self.btn_sub.clicked.connect(lambda: self.change_extra(-10))
         self.btn_refresh = QPushButton("Refresh")
         self.btn_refresh.clicked.connect(self.refresh)
         hbox.addWidget(self.btn_add)
+        hbox.addWidget(self.btn_sub)
         hbox.addWidget(self.btn_refresh)
         layout.addLayout(hbox)
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-
-        central.setLayout(layout)
-        self.setCentralWidget(central)
-
+        self.setLayout(layout)
         self.refresh()
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.refresh)
-        self.timer.start(30000)
 
     def refresh(self):
-        data = call_tkprctl_json(["list"])
-        if not isinstance(data, dict) or not data.get("ok"):
-            self.status.setText(f"Error: {data.get('error', data)}")
+        try:
+            data = send({"cmd": "list"})
+        except Exception as e:
+            self.status.setText(f"Error: {e}")
+            return
+        if not data.get("ok"):
+            self.status.setText(f"Error: {data.get('error', 'unknown')}")
             return
         self.list.clear()
-        users = data.get("users", [])
-        if not users:
-            self.status.setText("No users configured in /etc/tkpr/tkpr.conf")
-            return
-        for u in users:
+        for u in data.get("users", []):
             quota = u["maxday"] + u["extra"] if u["maxday"] > 0 else None
             if quota is not None:
                 remain = max(0, quota - u["usage"])
@@ -102,28 +158,151 @@ class MainWindow(QMainWindow):
                         f"(used {u['usage']}, extra {u['extra']}, "
                         f"limit {u['maxday']})")
             else:
-                text = (f"{u['user']}: no daily limit "
-                        f"(used {u['usage']}, extra {u['extra']})")
+                text = f"{u['user']}: no daily limit (used {u['usage']})"
             self.list.addItem(text)
         self.status.setText("")
 
-    def add_time(self):
+    def change_extra(self, mins):
         item = self.list.currentItem()
         if not item:
             self.status.setText("Select a user first.")
             return
         user = item.text().split(":")[0].strip()
-        mins, ok = QInputDialog.getInt(
-            self, "Add bonus time", "Minutes:", 30, 1, 600
-        )
-        if not ok:
+        try:
+            resp = send({"cmd": "add_extra", "user": user, "minutes": mins})
+        except Exception as e:
+            self.status.setText(f"Error: {e}")
             return
-        out = call_tkprctl(["add-extra", user, str(mins)])
-        if isinstance(out, dict) and out.get("error"):
-            self.status.setText(f"Error: {out['error']}")
+        if not resp.get("ok"):
+            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
             return
-        self.status.setText(str(out).strip())
         self.refresh()
+
+# --- Rules tab ---
+HEADER = """# tkpr configuration
+# Format: TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY
+#
+#   TIMES   - days and optional intervals. Time is HHMM (no colon).
+#             Al = all days, Wk = weekdays (Mon-Fri).
+#             Examples:
+#               Al
+#               Wk 0800-0930,1400-1600
+#               Sa,Su 1000-1200
+#   USERS   - comma-separated usernames. "*" = all users.
+#   MAXIDLE - idle timeout in minutes before logout. 0 = disabled.
+#   MAXDAY  - daily limit in minutes. 0 = no limit.
+#   WARN    - minutes before termination to show a warning. Minimum 1.
+#   NOTIFY  - periodic notification interval in minutes. 0 = disabled."""
+
+COLS = ["TIMES", "USERS", "MAXIDLE", "MAXDAY", "WARN", "NOTIFY"]
+
+class RulesTab(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout()
+
+        self.table = QTableWidget(0, len(COLS))
+        self.table.setHorizontalHeaderLabels(COLS)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        layout.addWidget(self.table)
+
+        hbox = QHBoxLayout()
+        self.btn_add = QPushButton("Add rule")
+        self.btn_add.clicked.connect(self.add_rule)
+        self.btn_del = QPushButton("Delete rule")
+        self.btn_del.clicked.connect(self.delete_rule)
+        self.btn_reload = QPushButton("Reload")
+        self.btn_reload.clicked.connect(self.reload)
+        self.btn_save = QPushButton("Save")
+        self.btn_save.clicked.connect(self.save)
+        hbox.addWidget(self.btn_add)
+        hbox.addWidget(self.btn_del)
+        hbox.addWidget(self.btn_reload)
+        hbox.addWidget(self.btn_save)
+        layout.addLayout(hbox)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+
+        self.setLayout(layout)
+        self.reload()
+
+    def reload(self):
+        self.table.setRowCount(0)
+        for rule in read_rules():
+            self._append_row(rule)
+        self.status.setText(f"Loaded {self.table.rowCount()} rule(s) from {CONF}")
+
+    def _append_row(self, rule):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        for col, val in enumerate(rule):
+            self.table.setItem(row, col, QTableWidgetItem(str(val)))
+
+    def add_rule(self):
+        self._append_row(("Al", "", "0", "0", "5", "0"))
+        self.table.selectRow(self.table.rowCount() - 1)
+
+    def delete_rule(self):
+        rows = sorted({i.row() for i in self.table.selectedItems()}, reverse=True)
+        if not rows:
+            self.status.setText("Select a rule first.")
+            return
+        for r in rows:
+            self.table.removeRow(r)
+        self.status.setText("Rule(s) deleted. Press Save to write to disk.")
+
+    def save(self):
+        rules = []
+        for row in range(self.table.rowCount()):
+            vals = []
+            for col in range(len(COLS)):
+                item = self.table.item(row, col)
+                vals.append(item.text().strip() if item else "")
+            times, users, maxidle, maxday, warn, notify = vals
+            err = validate_rule(times, users, maxidle, maxday, warn, notify)
+            if err:
+                self.status.setText(f"Row {row + 1}: {err}")
+                return
+            rules.append((times, users, maxidle, maxday, warn, notify))
+        try:
+            write_rules(rules, HEADER)
+        except PermissionError:
+            self.status.setText(
+                f"Permission denied writing {CONF}. "
+                "Make sure you are in the 'parents' group."
+            )
+            return
+        except Exception as e:
+            self.status.setText(f"Error: {e}")
+            return
+        self.status.setText(f"Saved {len(rules)} rule(s) to {CONF}")
+
+# --- Main window ---
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Tkpr - Parental Control")
+        self.resize(800, 500)
+
+        tabs = QTabWidget()
+        self.users_tab = UsersTab()
+        self.rules_tab = RulesTab()
+        tabs.addTab(self.users_tab, "Users")
+        tabs.addTab(self.rules_tab, "Rules")
+
+        central = QWidget()
+        layout = QVBoxLayout()
+        layout.addWidget(tabs)
+        central.setLayout(layout)
+        self.setCentralWidget(central)
+
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.users_tab.refresh)
+        self.timer.start(30000)
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)

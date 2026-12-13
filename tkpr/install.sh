@@ -1,5 +1,4 @@
 #!/bin/bash
-
 # tkpr - Parental control for Devuan (no systemd)
 # Copyright (C) 2024  tkpr contributors
 #
@@ -18,34 +17,41 @@
 # <https://www.gnu.org/licenses/>.
 
 set -e
-[ "$(id -u)" -eq 0 ] || { echo "Запустите от root"; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "Run as root"; exit 1; }
 
-echo "=== Установка tkpr ==="
+echo "=== Installing tkpr ==="
 apt-get update
-apt-get install -y python3 python3-pyqt5 python3-utmp xprintidle pkexec libnotify-bin
+apt-get install -y python3 python3-pyqt5 python3-utmp xprintidle libnotify-bin
 
-# Создать группу parents, если нет
-getent group parents >/dev/null || groupadd parents
-echo "Добавьте родителя в группу parents: usermod -aG parents <username>"
+# Create parents group if missing
+if ! getent group parents >/dev/null; then
+    groupadd parents
+    echo "Created group 'parents'."
+fi
 
-# Каталоги
+# Directories
 mkdir -p /etc/tkpr /var/lib/tkpr /var/log
 touch /var/log/tkprd.log
 
-# Конфиг
+# Config
 if [ ! -f /etc/tkpr/tkpr.conf ]; then
     cp tkpr.conf.sample /etc/tkpr/tkpr.conf
-    chmod 644 /etc/tkpr/tkpr.conf
+    echo "Installed default config to /etc/tkpr/tkpr.conf"
+else
+    echo "Keeping existing /etc/tkpr/tkpr.conf"
 fi
+chown root:parents /etc/tkpr/tkpr.conf
+chmod 660 /etc/tkpr/tkpr.conf
 
-# Бинарники
-cp tkprd /usr/local/bin/
-cp tkprctl /usr/local/bin/
-cp tkpr-notify /usr/local/bin/
-cp tkpr-gui /usr/local/bin/
-chmod 755 /usr/local/bin/tkprd /usr/local/bin/tkprctl /usr/local/bin/tkpr-notify /usr/local/bin/tkpr-gui
+# Binaries
+cp tkprd /usr/local/bin/tkprd
+cp tkprctl /usr/local/bin/tkprctl
+cp tkpr-notify /usr/local/bin/tkpr-notify
+cp tkpr-gui /usr/local/bin/tkpr-gui
+chmod 755 /usr/local/bin/tkprd /usr/local/bin/tkprctl \
+          /usr/local/bin/tkpr-notify /usr/local/bin/tkpr-gui
 
-# Init-скрипт sysvinit
+# Init script
 cat > /etc/init.d/tkprd <<'EOF'
 #!/bin/sh
 ### BEGIN INIT INFO
@@ -62,7 +68,8 @@ PIDFILE=/run/tkprd.pid
 case "$1" in
   start)
     echo "Starting tkprd..."
-    start-stop-daemon --start --background --make-pidfile --pidfile $PIDFILE --exec $DAEMON
+    start-stop-daemon --start --background --make-pidfile --pidfile $PIDFILE \
+        --exec $DAEMON
     ;;
   stop)
     echo "Stopping tkprd..."
@@ -82,7 +89,7 @@ EOF
 chmod 755 /etc/init.d/tkprd
 update-rc.d tkprd defaults
 
-# Автозапуск агента (опционально)
+# Autostart for the notify agent (child session)
 cat > /etc/xdg/autostart/tkpr-notify.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -91,12 +98,28 @@ Exec=/usr/local/bin/tkpr-notify
 Terminal=false
 Hidden=false
 EOF
+chmod 644 /etc/xdg/autostart/tkpr-notify.desktop
 
-# Запуск демона
+# Desktop entry for the parent GUI (visible in the application menu)
+cat > /usr/share/applications/tkpr-gui.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Tkpr Parental Control
+Exec=/usr/local/bin/tkpr-gui
+Terminal=false
+Categories=System;Settings;
+EOF
+chmod 644 /usr/share/applications/tkpr-gui.desktop
+
+# Start the daemon
 /etc/init.d/tkprd start
 
-echo "=== Установка завершена ==="
-echo "1. Добавьте родителя в группу parents: usermod -aG parents <username>"
-echo "2. Отредактируйте /etc/tkpr/tkpr.conf"
-echo "3. Перезайдите в сеанс или выполните: newgrp parents"
-echo "4. Запустите GUI: tkpr-gui (или pkexec tkprctl list для проверки)"
+echo "=== Installation complete ==="
+echo "Next steps:"
+echo "  1. Add the parent user to the 'parents' group:"
+echo "       usermod -aG parents <parent_user>"
+echo "  2. Log out and log back in (or run: newgrp parents)"
+echo "  3. Edit /etc/tkpr/tkpr.conf"
+echo "  4. Restart the daemon: /etc/init.d/tkprd restart"
+echo "  5. Test: tkprctl list"
+echo "  6. Launch GUI: tkpr-gui"

@@ -1,290 +1,382 @@
-# tkpr — Родительский контроль для Devuan (без systemd)
+# tkpr - Parental Control for Devuan (no systemd)
 
-Легковесный аналог timekpr-nExT для систем без systemd.
-Создан для Devuan с sysvinit, X11, LightDM/Slim и Xfce.
+A lightweight analog of timekpr-nExT for systems without systemd.
+Built for Devuan with sysvinit, X11, LightDM/Slim, and Cinnamon.
 
-Лицензия: GNU Affero General Public License v3.0 (AGPL-3.0)
-Полный текст см. в файле LICENSE.
-
----
-
-## 1. Обзор
-
-tkpr ограничивает использование компьютера выбранными пользователями
-("детьми") с помощью:
-
-- Недельного расписания с несколькими интервалами в течение дня.
-- Дневного лимита времени (в минутах).
-- Таймаута бездействия (автовыход после N минут неактивности).
-- Периодических уведомлений об оставшемся времени.
-- Мягкого предупреждения о выходе до завершения сеанса, чтобы можно было сохранить
-  файлы.
-
-Система состоит из трёх компонентов:
-
-| Компонент     | Запуск от       | Назначение                                    |
-|---------------|-----------------|-----------------------------------------------|
-| tkprd         | root (sysvinit) | Учёт времени, проверка расписания, завершение |
-| tkpr-notify   | сеанс ребёнка   | Диалог PyQt (опционально, расширяемо)         |
-| tkpr-gui      | родитель        | GUI PyQt для просмотра статуса и добавления времени |
-
-Связь между GUI/CLI и демоном — через Unix-сокет
-(/run/tkpr.sock, режим 0660, группа "parents").
+License: GNU Affero General Public License v3.0 (AGPL-3.0)
+See the LICENSE file for the full text.
 
 ---
 
-## 2. Требования
+## 1. Overview
 
-- Devuan (или любая система на базе Debian с sysvinit/OpenRC).
+tkpr limits computer usage for selected users ("children") by:
+
+- Weekly schedule with multiple time intervals per day.
+- Daily time limit (minutes).
+- Idle timeout (auto-logout after N minutes of inactivity).
+- Periodic notifications with remaining time.
+- Soft logout warning (desktop notification) before the session
+  is terminated, so files can be saved.
+
+The system has three components:
+
+| Component     | Runs as         | Purpose                                      |
+|---------------|-----------------|----------------------------------------------|
+| tkprd         | root (sysvinit) | Time tracking, schedule checks, termination  |
+| tkpr-notify   | child session   | PyQt agent (optional, currently a stub)      |
+| tkpr-gui      | parent          | PyQt GUI: users, rules editor, bonus time    |
+
+Communication between GUI/CLI and the daemon uses a Unix socket
+(/run/tkpr.sock, mode 0660, group "parents"). Access is enforced
+by the daemon via SO_PEERCRED: only root and members of the
+"parents" group may connect.
+
+The configuration file /etc/tkpr/tkpr.conf is owned by
+root:parents with mode 0660. The parent GUI reads and writes it
+directly. The daemon only reads it. tkprctl never writes it.
+
+---
+
+## 2. Requirements
+
+- Devuan (or any Debian-based system with sysvinit/OpenRC).
 - Python 3.7+.
-- Пакеты (устанавливаются install.sh):
+- Packages (installed by install.sh):
   - python3
   - python3-pyqt5
   - python3-utmp
   - xprintidle
-  - pkexec
   - libnotify-bin
 
-systemd, logind, elogind не требуются.
+systemd, logind, elogind are not required. pkexec is not required.
 
 ---
 
-## 3. Установка
+## 3. Installation
 
-Запустите от root:
+Run as root:
 
     sudo ./install.sh
 
-Скрипт выполнит:
+The script will:
 
-1. Установку зависимостей через apt-get.
-2. Создание группы "parents", если её нет.
-3. Установку бинарников в /usr/local/bin/.
-4. Создание /etc/tkpr/tkpr.conf из образца.
-5. Установку и включение sysvinit-сервиса /etc/init.d/tkprd.
-6. Установку /etc/xdg/autostart/tkpr-notify.desktop для всех
-   пользователей.
-7. Запуск демона.
+1. Install dependencies via apt-get.
+2. Create the "parents" group if missing.
+3. Install binaries to /usr/local/bin/.
+4. Create /etc/tkpr/tkpr.conf from the sample (if missing) and
+   set ownership root:parents, mode 0660.
+5. Install and enable the sysvinit service /etc/init.d/tkprd.
+6. Install /etc/xdg/autostart/tkpr-notify.desktop for all users.
+7. Install /usr/share/applications/tkpr-gui.desktop for the menu.
+8. Start the daemon.
 
-После установки:
+After installation:
 
-1. Добавьте родителя в группу "parents":
+1. Add the parent user to the "parents" group:
 
        sudo usermod -aG parents <parent_user>
 
-2. Выйдите и войдите заново (или выполните `newgrp parents`).
-3. Отредактируйте /etc/tkpr/tkpr.conf (см. раздел 5).
-4. Перезапустите демон:
+2. Log out and log back in (or run `newgrp parents`).
+3. Edit /etc/tkpr/tkpr.conf (see section 5), or use the GUI.
+4. Restart the daemon:
 
        sudo /etc/init.d/tkprd restart
 
-5. Проверьте:
+5. Test:
 
-       pkexec tkprctl list
+       tkprctl list
 
-6. Запустите GUI:
+6. Launch the GUI:
 
        tkpr-gui
 
 ---
 
-## 4. Удаление
+## 4. Uninstallation
 
-Запустите от root:
+Run as root:
 
     sudo ./uninstall.sh
 
-Скрипт остановит демон, удалит init-скрипты, бинарники, запись
-автозапуска, конфигурацию, состояние и логи. Группа "parents"
-НЕ удаляется.
+This stops the daemon, removes init scripts, binaries, autostart
+and menu entries, configuration, state, and logs. The "parents"
+group is NOT removed.
 
 ---
 
-## 5. Конфигурационный файл
+## 5. Configuration File
 
-Путь: /etc/tkpr/tkpr.conf
+Path: /etc/tkpr/tkpr.conf
+Owner: root:parents, mode 0660.
+Format: one rule per line, first match wins.
 
-Формат (одно правило на строку, срабатывает первое совпадение):
+    TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY
 
-    TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY:EXTRA
+Fields:
 
-Поля:
-
-| Поле    | Описание                                                          |
+| Field   | Description                                                       |
 |---------|-------------------------------------------------------------------|
-| TIMES   | Дни и опциональные интервалы времени.                             |
-|         | "Al" = все дни, "Wk" = будни (Пн-Пт).                             |
-|         | Пример: Mo,Tu,We 08:00-09:30,14:00-16:00                          |
-| USERS   | Имена пользователей через запятую. "*" = все пользователи.        |
-| MAXIDLE | Таймаут бездействия в минутах до выхода. 0 = выключено.           |
-| MAXDAY  | Дневной лимит в минутах. 0 = без лимита.                          |
-| WARN    | За сколько минут до завершения показать предупреждение. Минимум 1.|
-| NOTIFY  | Период периодических уведомлений в минутах. 0 = выключено.        |
-| EXTRA   | Бонусные минуты на текущий день. Сбрасывается в полночь.          |
+| TIMES   | Days and optional intervals. Time is HHMM (no colon).             |
+|         | Al = all days, Wk = weekdays (Mon-Fri).                           |
+|         | Days can also be listed: Mo,Tu,We,Th,Fr,Sa,Su                     |
+|         | Examples:                                                         |
+|         |   Al                                                              |
+|         |   Wk 0800-0930,1400-1600                                          |
+|         |   Sa,Su 1000-1200                                                 |
+| USERS   | Comma-separated usernames. "*" = all users.                       |
+| MAXIDLE | Idle timeout in minutes before logout. 0 = disabled.              |
+| MAXDAY  | Daily limit in minutes. 0 = no limit.                             |
+| WARN    | Minutes before termination to show a warning. Minimum 1.          |
+| NOTIFY  | Periodic notification interval in minutes. 0 = disabled.          |
 
-Строки, начинающиеся с "#", и пустые строки игнорируются.
+Lines starting with "#" and empty lines are ignored.
 
-Пример:
+Example:
 
-    # TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY:EXTRA
-    Wk:child:30:120:5:15:0
-    Sa,Su:child:45:180:5:30:0
-    Al:*:0:0:5:0:0
+    # TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY
+    Wk 0800-0930,1400-1600:child:30:120:5:15
+    Sa,Su 1000-1200,1500-1800:child:45:180:5:30
 
-Демон читает файл каждую минуту. Изменения вступают в силу без
-перезапуска.
+The daemon reads the file every 10 seconds. Changes take effect
+without a restart (but a restart applies them immediately).
+
+Bonus minutes are stored in /var/lib/tkpr/state.json and are
+managed via tkprctl add-extra or the parent GUI. They are NOT
+part of the configuration file.
 
 ---
 
-## 6. Использование
+## 6. Usage
 
-### 6.1 GUI родителя
+### 6.1 Parent GUI
 
-Запуск:
+Run:
 
     tkpr-gui
 
-Окно показывает каждого пользователя-ребёнка с:
+The GUI has two tabs:
 
-- Количеством использованных минут за сегодня.
-- Оставшимися минутами (MAXDAY + EXTRA - использовано).
-- Кнопкой "+30 мин" для добавления бонусного времени на текущий день.
+- **Users**: lists each child user with minutes used today,
+  remaining minutes, and buttons "+30 min" / "-10 min" to adjust
+  bonus time for the current day. A "Refresh" button reloads the
+  list. The list auto-refreshes every 30 seconds.
+- **Rules**: a table editor for /etc/tkpr/tkpr.conf. Columns are
+  TIMES, USERS, MAXIDLE, MAXDAY, WARN, NOTIFY. Buttons: "Add rule",
+  "Delete rule", "Reload", "Save". "Save" validates each row and
+  writes the file atomically. The daemon picks up the change within
+  10 seconds.
 
-GUI вызывает `pkexec tkprctl` под капотом. Родитель должен быть в
-группе "parents" и авторизован через polkit.
+The GUI runs as the parent user (member of "parents"). It does not
+require root and does not ask for a password. Access to the socket
+and to the config file is granted by group membership.
 
 ### 6.2 CLI
 
-Список пользователей и статус:
+The tkprctl utility talks to the daemon over the Unix socket.
+
+List users and status (human-readable):
 
     tkprctl list
 
-Добавить бонусные минуты на сегодня:
+List users and status (JSON, for scripts):
+
+    tkprctl --json list
+
+Add bonus minutes for today:
 
     tkprctl add-extra <username> <minutes>
 
-Изменить период уведомлений:
+Negative minutes are allowed; the result is clamped to 0:
 
-    tkprctl set-notify <username> <minutes>
+    tkprctl add-extra child -10
 
-Все команды CLI, изменяющие состояние, должны запускаться через
-pkexec или от root.
+The `--json` flag may appear anywhere in the command line.
 
----
+tkprctl does not write the configuration file. To edit rules,
+use the GUI or `sudo nano /etc/tkpr/tkpr.conf`.
 
-## 7. Как это работает
-
-### 7.1 Учёт времени
-
-Демон читает /var/run/utmp каждую минуту (через python3-utmp, с
-запасным вариантом — командой `who`). Для каждого настроенного
-пользователя-ребёнка с активной записью USER_PROCESS счётчик
-использования за минуту увеличивается.
-
-Дневные счётчики сбрасываются в полночь. Поле EXTRA в конфиге
-также обнуляется демоном в полночь.
-
-### 7.2 Определение бездействия
-
-Демон находит процесс графического сеанса ребёнка (xfce4-session,
-startxfce4, lightdm, slim или Xorg), читает DISPLAY и XAUTHORITY из
-/proc/<pid>/environ и вызывает `xprintidle` от имени ребёнка через
-runuser. Если время бездействия >= MAXIDLE, запускается процедура
-выхода.
-
-Если xprintidle недоступен, определение бездействия для этого
-пользователя пропускается.
-
-### 7.3 Уведомления
-
-Периодические уведомления ("Осталось X минут") отправляются демоном
-через `notify-send`, выполняемый от имени ребёнка с DISPLAY и
-XAUTHORITY, взятыми из окружения сеанса. Это работает без агента в
-сеансе ребёнка.
-
-Финальное предупреждение также отправляется через notify-send.
-Через WARN минут демон завершает сеанс командой
-pkill -TERM -u <user>, при необходимости — pkill -KILL -u <user>.
-
-### 7.4 Мягкий выход
-
-Текущая реализация отправляет уведомление рабочего стола и затем
-завершает сеанс через WARN минут. Диалог PyQt с обратным отсчётом
-запланирован (см. раздел 10).
+All tkprctl commands require the caller to be root or a member of
+the "parents" group. The daemon enforces this via SO_PEERCRED and
+returns "permission denied" otherwise.
 
 ---
 
-## 8. Модель безопасности
+## 7. How It Works
 
-Модель угроз: ребёнок — обычный пользователь без root и без прав
-sudo.
+### 7.1 Time tracking
 
-- Демон работает от root, поэтому ребёнок не может послать ему
-  SIGKILL или SIGTERM.
-- Ребёнок может убить tkpr-notify, но демон всё равно применяет
-  ограничения и завершает сеанс. Агент — это удобство, а не механизм
-  контроля.
-- GUI родителя использует pkexec и требует членства в группе
-  "parents".
+The daemon reads /var/run/utmp every 10 seconds (via python3-utmp,
+with a fallback to the `who` command). For each configured child
+user with an active USER_PROCESS entry, the usage counter is
+incremented once per minute (USAGE_TICK = 60 seconds).
 
-Если у ребёнка есть root или sudo ALL, программная защита
-невозможна. Не давайте ребёнку root.
+Daily counters are reset at midnight. Bonus minutes (extra) are
+also reset at midnight.
+
+### 7.2 Schedule matching
+
+TIMES is a whitelist: only the listed days and intervals are
+allowed. If a day is not listed, the whole day is forbidden. If
+intervals are omitted, the whole day (00:00-23:59) is allowed,
+subject only to MAXDAY.
+
+Time is HHMM without a colon (e.g. 0800, 1335), so the colon
+remains a pure field separator in the config file.
+
+If the current time is outside any allowed interval, the daemon
+starts a FORBIDDEN_GRACE timer (60 seconds) and terminates the
+session when it expires. This matches the requirement: the user
+can log in, but cannot use the computer for long.
+
+### 7.3 Quota, warnings, and termination
+
+On each tick (every 10 seconds) the daemon computes:
+
+- quota = MAXDAY + extra (if MAXDAY > 0)
+- interval_end = end of the current allowed interval
+
+Warnings are sent when:
+
+- quota - usage <= WARN (daily limit approaching)
+- interval_end - now <= WARN (interval ending)
+
+Termination happens when:
+
+- usage >= quota (daily limit exhausted) - immediate
+- now is outside any allowed interval (after FORBIDDEN_GRACE)
+- idle time >= MAXIDLE + WARN (after an idle warning)
+
+Termination uses pkill -TERM -u <user>, then pkill -KILL -u <user>
+after 2 seconds.
+
+### 7.4 Notifications
+
+Notifications are sent from the daemon via notify-send, executed
+as the child user with DISPLAY, XAUTHORITY and
+DBUS_SESSION_BUS_ADDRESS taken from the child's graphical session
+(found by scanning /proc/<pid>/environ). No agent is required in
+the child session for notifications.
+
+The tkpr-notify agent is installed and started at login, but is
+currently a stub: it does not receive commands from the daemon.
+Periodic notifications and the final warning are delivered by the
+daemon itself.
+
+### 7.5 Idle detection
+
+The daemon finds the child's graphical session process, reads
+DISPLAY and XAUTHORITY from /proc/<pid>/environ, and calls
+xprintidle as the child user via runuser. If idle time >= MAXIDLE,
+an idle warning is sent. If idle time >= MAXIDLE + WARN minutes,
+the session is terminated.
+
+If xprintidle is unavailable, idle detection is skipped for that
+user.
+
+### 7.6 State file
+
+State is stored in /var/lib/tkpr/state.json:
+
+    {
+      "date": "YYYY-MM-DD",
+      "users": {
+        "<name>": {
+          "usage": 42,
+          "extra": 30,
+          "last_notify": 1734081000.0,
+          "last_usage_tick": 1734081060.0,
+          "forbidden_since": 0
+        }
+      }
+    }
+
+The file is written atomically (tmp + os.replace) only when
+something changes: once per minute during usage increments, on
+add_extra, on date rollover, and on shutdown. It is not written
+on every tick.
 
 ---
 
-## 9. Расположение файлов
+## 8. Security Model
 
-| Путь                                   | Назначение                     |
-|----------------------------------------|--------------------------------|
-| /usr/local/bin/tkprd                   | Демон                          |
-| /usr/local/bin/tkprctl                 | CLI-утилита                    |
-| /usr/local/bin/tkpr-notify             | Агент сеанса (опционально)     |
-| /usr/local/bin/tkpr-gui                | GUI родителя                   |
-| /etc/tkpr/tkpr.conf                    | Конфигурация                   |
-| /etc/init.d/tkprd                      | sysvinit-сервис                |
-| /etc/xdg/autostart/tkpr-notify.desktop | Автозапуск для всех пользователей |
-| /run/tkpr.sock                         | Unix-сокет (демон <-> GUI)     |
-| /run/tkprd.pid                         | PID-файл                       |
-| /var/lib/tkpr/state.json               | Дневные счётчики использования |
-| /var/log/tkprd.log                     | Лог демона                     |
+Threat model: the child is a regular user with no root and no sudo
+privileges.
 
----
+- The daemon runs as root, so the child cannot send it SIGKILL or
+  SIGTERM.
+- The Unix socket is mode 0660, group "parents". The daemon checks
+  SO_PEERCRED on every connection and rejects anyone who is not
+  root and not a member of "parents".
+- The config file is root:parents 0660. The child cannot read or
+  write it. The parent GUI reads and writes it directly.
+- The child can kill tkpr-notify, but the daemon still enforces
+  limits and terminates the session. The agent is a convenience,
+  not a control mechanism.
 
-## 10. Известные ограничения
-
-- Диалог PyQt в tkpr-notify — заглушка. Демон сейчас использует
-  notify-send + pkill. Полноценный диалог с обратным отсчётом и
-  кнопкой "Сохранить и выйти" запланирован.
-- Определение бездействия требует X11 и xprintidle. Wayland не
-  поддерживается.
-- utmp может не обновляться при некоторых конфигурациях autologin.
-  Демон дополнительно проверяет процессы Xorg/Xwayland через psutil
-  как запасной вариант (запланировано).
-- MAXSESS (лимит на одну сессию) не реализован. Поддерживаются
-  только дневные лимиты и расписание.
+If the child has root or sudo ALL, no software protection is
+possible. Do not give the child root access.
 
 ---
 
-## 11. Разработка
+## 9. File Locations
 
-Структура проекта:
+| Path                                   | Purpose                          |
+|----------------------------------------|----------------------------------|
+| /usr/local/bin/tkprd                   | Daemon                           |
+| /usr/local/bin/tkprctl                 | CLI utility                      |
+| /usr/local/bin/tkpr-notify             | Session agent (stub)             |
+| /usr/local/bin/tkpr-gui                | Parent GUI                       |
+| /etc/tkpr/tkpr.conf                    | Configuration (root:parents 0660)|
+| /etc/init.d/tkprd                      | sysvinit service                 |
+| /etc/xdg/autostart/tkpr-notify.desktop | Autostart entry for all users    |
+| /usr/share/applications/tkpr-gui.desktop | Menu entry for the parent GUI  |
+| /run/tkpr.sock                         | Unix socket (daemon <-> GUI/CLI) |
+| /run/tkprd.pid                         | PID file                         |
+| /var/lib/tkpr/state.json               | Daily usage and bonus minutes    |
+| /var/log/tkprd.log                     | Daemon log                       |
+
+---
+
+## 10. Known Limitations
+
+- The PyQt warning dialog in tkpr-notify is a stub. The daemon
+  currently uses notify-send + pkill. A full dialog with countdown
+  and a "Save and exit" button is planned.
+- Idle detection requires X11 and xprintidle. Wayland is not
+  supported.
+- utmp may not be updated in some autologin configurations. The
+  daemon additionally checks for Xorg/Xwayland processes via psutil
+  as a fallback (planned).
+- MAXSESS (per-session limit) is not implemented. Only daily limits
+  and schedules are supported.
+- When an interval ends, the session is terminated after
+  FORBIDDEN_GRACE (60 seconds), not immediately. This gives the
+  user a short grace period, but is asymmetric with quota
+  exhaustion, which terminates immediately.
+
+---
+
+## 11. Development
+
+Project layout:
 
     tkpr/
-    |- tkprd              # демон
+    |- tkprd              # daemon
     |- tkprctl            # CLI
-    |- tkpr-notify        # агент сеанса
-    |- tkpr-gui           # GUI родителя
-    |- tkpr.conf.sample   # образец конфигурации
-    |- install.sh         # установщик
-    |- uninstall.sh       # удаление
-    |- README.md          # этот файл
-    |- LICENSE            # текст AGPL-3.0
+    |- tkpr-notify        # session agent (stub)
+    |- tkpr-gui           # parent GUI
+    |- tkpr.conf.sample   # sample config
+    |- install.sh         # installer
+    |- uninstall.sh       # uninstaller
+    |- README.md          # this file
+    |- LICENSE            # AGPL-3.0 text
 
-Все компоненты написаны на Python 3, GUI использует PyQt5.
+All components are written in Python 3 and use PyQt5 for the GUI.
 
 ---
 
-## 12. Лицензия
+## 12. License
 
 Copyright (C) 2024  tkpr contributors
 
@@ -302,4 +394,4 @@ You should have received a copy of the GNU Affero General Public
 License along with this program.  If not, see
 <https://www.gnu.org/licenses/>.
 
-Полный текст лицензии находится в файле LICENSE.
+The full license text is in the LICENSE file.

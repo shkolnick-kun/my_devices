@@ -19,6 +19,7 @@
 # <https://www.gnu.org/licenses/>.
 
 import os, sys, time, json, socket, signal, subprocess, datetime, threading
+import struct
 import pwd, grp
 
 CONF = "/etc/tkpr/tkpr.conf"
@@ -81,7 +82,6 @@ def load_state():
         data = {"date": today, "users": {}}
         save_state(data)
     data.setdefault("users", {})
-    # Migrate old flat format if present
     if "usage" in data:
         for u, v in data.pop("usage", {}).items():
             data["users"].setdefault(u, {})["usage"] = v
@@ -285,7 +285,7 @@ def main_loop(state_ref):
     state_dirty = False
 
     warned_quota = set()
-    warned_interval = {}   # user -> interval_end_min
+    warned_interval = {}
     warned_idle = set()
     prev_logged = set()
 
@@ -323,7 +323,6 @@ def main_loop(state_ref):
                 warn = r["warn"]
                 quota = (r["maxday"] + extra) if r["maxday"] > 0 else None
 
-                # --- Usage increment (once per USAGE_TICK seconds) ---
                 if time.time() - us["last_usage_tick"] >= USAGE_TICK:
                     us["usage"] = usage + 1
                     us["last_usage_tick"] = time.time()
@@ -332,7 +331,6 @@ def main_loop(state_ref):
 
                 rule, interval, next_start = find_rule(user, now)
 
-                # --- Idle check ---
                 if r["maxidle"] > 0:
                     idle = get_idle_minutes(user)
                     if idle is not None and idle >= r["maxidle"]:
@@ -347,7 +345,6 @@ def main_loop(state_ref):
                     else:
                         warned_idle.discard(user)
 
-                # --- Forbidden time ---
                 if interval is None:
                     if not us.get("forbidden_since"):
                         us["forbidden_since"] = time.time()
@@ -362,13 +359,11 @@ def main_loop(state_ref):
                     us["forbidden_since"] = 0
                     state_dirty = True
 
-                # --- Quota exhausted ---
                 if quota is not None and usage >= quota:
                     terminate_session(user)
                     warned_quota.discard(user)
                     continue
 
-                # --- End-of-interval warning ---
                 t = now.hour * 60 + now.minute
                 interval_end = interval[1]
                 if interval_end - t <= warn and interval_end >= t:
@@ -378,7 +373,6 @@ def main_loop(state_ref):
                                     f"Allowed interval ends in {remain} min.")
                         warned_interval[user] = interval_end
 
-                # --- Quota warning ---
                 if quota is not None and quota - usage <= warn and usage < quota:
                     if user not in warned_quota:
                         send_notify(user, "Time left",
@@ -387,7 +381,6 @@ def main_loop(state_ref):
                 elif quota is not None and quota - usage > warn:
                     warned_quota.discard(user)
 
-                # --- Periodic notifications ---
                 if r["notify"] > 0 and quota is not None:
                     if time.time() - us["last_notify"] >= r["notify"] * 60:
                         send_notify(user, "Time left",
@@ -402,6 +395,25 @@ def main_loop(state_ref):
         time.sleep(TICK)
 
 # --- Socket server ---
+def peer_uid(conn):
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                            struct.calcsize("3i"))
+    pid, uid, gid = struct.unpack("3i", creds)
+    return uid
+
+def is_authorized(uid):
+    if uid == 0:
+        return True
+    try:
+        parents_gid = grp.getgrnam("parents").gr_gid
+    except KeyError:
+        return False
+    try:
+        user = pwd.getpwuid(uid)
+    except KeyError:
+        return False
+    return parents_gid in os.getgrouplist(user.pw_name, user.pw_gid)
+
 def socket_server(state_ref):
     try:
         os.unlink(SOCK)
@@ -419,6 +431,16 @@ def socket_server(state_ref):
     while True:
         conn, _ = srv.accept()
         try:
+            uid = peer_uid(conn)
+            if not is_authorized(uid):
+                log(f"socket_server: permission denied for uid={uid}")
+                try:
+                    conn.send(json.dumps({"ok": False,
+                                          "error": "permission denied"}).encode())
+                except Exception:
+                    pass
+                continue
+
             data = conn.recv(65536).decode()
             req = json.loads(data)
             cmd = req.get("cmd")
