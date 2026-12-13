@@ -18,7 +18,7 @@
 # License along with this program.  If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os, sys, time, json, socket, signal, subprocess, datetime, threading, re
+import os, sys, time, json, socket, signal, subprocess, datetime, threading
 import pwd, grp
 
 CONF = "/etc/tkpr/tkpr.conf"
@@ -26,45 +26,78 @@ SOCK = "/run/tkpr.sock"
 STATE_FILE = "/var/lib/tkpr/state.json"
 LOG = "/var/log/tkprd.log"
 
-def log(msg):
-    with open(LOG, "a") as f:
-        f.write(f"{datetime.datetime.now().isoformat()} {msg}\n")
+TICK = 10             # seconds between main loop iterations
+USAGE_TICK = 60       # seconds between usage increments
+FORBIDDEN_GRACE = 60  # seconds before terminating a session in forbidden time
 
+# --- Logging ---
+def log(msg):
+    try:
+        with open(LOG, "a") as f:
+            f.write(f"{datetime.datetime.now().isoformat()} {msg}\n")
+    except Exception:
+        pass
+
+# --- Config (read-only for the daemon) ---
 def load_conf():
     rules = []
     try:
         with open(CONF) as f:
             for line in f:
                 line = line.strip()
-                if not line or line.startswith("#"): continue
+                if not line or line.startswith("#"):
+                    continue
                 parts = line.split(":")
-                if len(parts) < 7: continue
-                times, users, maxidle, maxday, warn, notify, extra = parts[:7]
-                rules.append({
-                    "times": times, "users": users.split(","),
-                    "maxidle": int(maxidle), "maxday": int(maxday),
-                    "warn": max(1, int(warn)), "notify": int(notify),
-                    "extra": int(extra)
-                })
+                if len(parts) < 6:
+                    continue
+                times, users, maxidle, maxday, warn, notify = parts[:6]
+                try:
+                    rules.append({
+                        "times": times,
+                        "users": [u.strip() for u in users.split(",")],
+                        "maxidle": int(maxidle),
+                        "maxday": int(maxday),
+                        "warn": max(1, int(warn)),
+                        "notify": int(notify),
+                    })
+                except ValueError:
+                    log(f"load_conf: bad line skipped: {line!r}")
     except FileNotFoundError:
         pass
     return rules
 
-def save_conf(rules):
-    lines = ["# TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY:EXTRA\n"]
-    for r in rules:
-        lines.append(f"{r['times']}:{','.join(r['users'])}:{r['maxidle']}:{r['maxday']}:{r['warn']}:{r['notify']}:{r['extra']}\n")
-    with open(CONF, "w") as f:
-        f.writelines(lines)
-
+# --- State (mutable, written by the daemon) ---
 def load_state():
     try:
-        with open(STATE_FILE) as f: return json.load(f)
-    except: return {"date": "", "usage": {}}
+        with open(STATE_FILE) as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    today = datetime.date.today().isoformat()
+    if data.get("date") != today:
+        data = {"date": today, "users": {}}
+        save_state(data)
+    data.setdefault("users", {})
+    # Migrate old flat format if present
+    if "usage" in data:
+        for u, v in data.pop("usage", {}).items():
+            data["users"].setdefault(u, {})["usage"] = v
+    return data
 
 def save_state(s):
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-    with open(STATE_FILE, "w") as f: json.dump(s, f)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f)
+    os.replace(tmp, STATE_FILE)
+
+def user_state(state, user):
+    u = state["users"].setdefault(user, {})
+    u.setdefault("usage", 0)
+    u.setdefault("extra", 0)
+    u.setdefault("last_notify", 0)
+    u.setdefault("last_usage_tick", 0)
+    return u
 
 # --- utmp ---
 def get_logged_in_users():
@@ -82,7 +115,6 @@ def get_logged_in_users():
                 users.add(entry.get("ut_user"))
         rec.endutent()
     except Exception:
-        # Fallback: who
         try:
             out = subprocess.check_output(["who"], text=True)
             for line in out.splitlines():
@@ -92,9 +124,8 @@ def get_logged_in_users():
             pass
     return users
 
+# --- Session environment ---
 def get_display_env(username):
-    """Find DISPLAY, XAUTHORITY and DBUS_SESSION_BUS_ADDRESS for a user's
-    graphical session by scanning /proc/<pid>/environ of the user's processes."""
     try:
         uid = pwd.getpwnam(username).pw_uid
     except KeyError:
@@ -110,109 +141,114 @@ def get_display_env(username):
             raw = open(f"/proc/{pid}/environ", "rb").read()
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
-
         env = {}
         for item in raw.split(b"\x00"):
             if b"=" in item:
                 k, v = item.split(b"=", 1)
                 env[k.decode(errors="ignore")] = v.decode(errors="ignore")
-
         if "DISPLAY" in env and "XAUTHORITY" in env:
             candidate = {
                 "DISPLAY": env["DISPLAY"],
                 "XAUTHORITY": env["XAUTHORITY"],
                 "DBUS_SESSION_BUS_ADDRESS": env.get("DBUS_SESSION_BUS_ADDRESS", ""),
             }
-            # Prefer a process that also has a D-Bus address.
             if candidate["DBUS_SESSION_BUS_ADDRESS"]:
                 return candidate
             if best is None:
                 best = candidate
-
     return best
 
 def get_idle_minutes(username):
     env = get_display_env(username)
-    if not env: return None
+    if not env:
+        return None
     try:
         out = subprocess.check_output(
             ["runuser", "-u", username, "--", "xprintidle"],
             env={**os.environ, "DISPLAY": env["DISPLAY"], "XAUTHORITY": env["XAUTHORITY"]},
-            timeout=5, stderr=subprocess.DEVNULL
+            timeout=5, stderr=subprocess.DEVNULL,
         )
         return int(out.strip()) / 60000.0
-    except: return None
+    except Exception:
+        return None
 
-# --- Schedule matching ---
-DAYS = ["Mo","Tu","We","Th","Fr","Sa","Su"]
+# --- Schedule ---
+DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
 
-def match_times(times_str, now):
-    dow = now.weekday()
-    day_abbr = DAYS[dow]
+def parse_times(times_str, now):
     parts = times_str.split()
-    if not parts: return False
+    if not parts:
+        return None
+    dow = now.weekday()
     days_part = parts[0]
-    if days_part == "Al": day_ok = True
-    elif days_part == "Wk": day_ok = dow < 5
-    else: day_ok = day_abbr in days_part.split(",")
-    if not day_ok: return False
-    if len(parts) == 1: return True
-    # check intervals
+    if days_part == "Al":
+        day_ok = True
+    elif days_part == "Wk":
+        day_ok = dow < 5
+    else:
+        day_ok = DAYS[dow] in days_part.split(",")
+    if not day_ok:
+        return []
+    if len(parts) == 1:
+        return [(0, 24 * 60 - 1)]
+    intervals = []
     for iv in parts[1].split(","):
         try:
             start, end = iv.split("-")
             sh, sm = map(int, start.split(":"))
             eh, em = map(int, end.split(":"))
-            t = now.hour * 60 + now.minute
-            if sh * 60 + sm <= t <= eh * 60 + em:
-                return True
-        except: pass
-    return False
+            intervals.append((sh * 60 + sm, eh * 60 + em))
+        except Exception:
+            continue
+    return intervals
+
+def match_intervals(intervals, now):
+    t = now.hour * 60 + now.minute
+    current = None
+    nxt = None
+    for (s, e) in intervals:
+        if s <= t <= e:
+            current = (s, e)
+        elif s > t and (nxt is None or s < nxt):
+            nxt = s
+    return current, nxt
 
 def find_rule(username, now):
     for r in load_conf():
         if username in r["users"] or "*" in r["users"]:
-            if match_times(r["times"], now):
-                return r
-    return None
+            intervals = parse_times(r["times"], now)
+            if intervals is None:
+                continue
+            if intervals:
+                cur, nxt = match_intervals(intervals, now)
+                if cur is not None or nxt is not None:
+                    return r, cur, nxt
+    return None, None, None
 
-# --- Notification / termination ---
+# --- Notifications / termination ---
 def send_notify(username, title, msg):
-    """Send a desktop notification to the user's session.
-
-    Runs notify-send as the target user with DISPLAY, XAUTHORITY and
-    DBUS_SESSION_BUS_ADDRESS taken from the user's graphical session.
-    Returns True on success, False otherwise.
-    """
     env = get_display_env(username)
     if not env:
         log(f"send_notify: no display env for {username}")
         return False
-
     try:
         uid = pwd.getpwnam(username).pw_uid
     except KeyError:
         log(f"send_notify: unknown user {username}")
         return False
-
     dbus_addr = env.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{uid}/bus"
-
     notify_env = {
         **os.environ,
         "DISPLAY": env["DISPLAY"],
         "XAUTHORITY": env["XAUTHORITY"],
         "DBUS_SESSION_BUS_ADDRESS": dbus_addr,
     }
-
     try:
         result = subprocess.run(
             ["runuser", "-u", username, "--",
              "notify-send", "-a", "tkpr", "-t", "8000", title, msg],
-            env=notify_env,
-            timeout=10,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            env=notify_env, timeout=10,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         if result.returncode != 0:
             log(f"send_notify: notify-send rc={result.returncode} "
@@ -228,145 +264,226 @@ def send_notify(username, title, msg):
 
 def terminate_session(username):
     log(f"TERMINATING {username}")
-    # Отправляем агенту команду на показ диалога, если он жив
-    send_notify(username, "Время вышло", "Сеанс будет завершён.")
-    time.sleep(2)
+    send_notify(username, "Time is up", "The session will be terminated.")
+    time.sleep(1)
     try:
         subprocess.run(["pkill", "-TERM", "-u", username], timeout=10)
         time.sleep(2)
         subprocess.run(["pkill", "-KILL", "-u", username], timeout=10)
-    except: pass
+    except Exception as e:
+        log(f"terminate_session: {e!r}")
 
 # --- Main loop ---
-def main_loop():
+def main_loop(state_ref):
     state = load_state()
-    last_notify = {}
-    warned = set()
+    state_ref[0] = state
+    state_dirty = False
+
+    warned_quota = set()
+    warned_interval = {}   # user -> interval_end_min
+    warned_idle = set()
     prev_logged = set()
 
     while True:
         now = datetime.datetime.now()
-        today = now.strftime("%Y-%m-%d")
+        today = now.date().isoformat()
         if state.get("date") != today:
-            state = {"date": today, "usage": {}}
+            state = {"date": today, "users": {}}
+            state_ref[0] = state
+            warned_quota.clear()
+            warned_interval.clear()
+            warned_idle.clear()
             save_state(state)
-            rules = load_conf()
-            for r in rules:
-                r["extra"] = 0
-            save_conf(rules)
+            state_dirty = False
 
         logged = get_logged_in_users()
-
-        # Reset warned for users who just logged in again
-        for user in logged:
-            if user not in prev_logged:
-                warned.discard(user)
-                last_notify.pop(user, None)
+        for user in logged - prev_logged:
+            warned_quota.discard(user)
+            warned_interval.pop(user, None)
+            warned_idle.discard(user)
+            user_state(state, user)["last_notify"] = 0
+            state_dirty = True
+        warned_quota &= logged
+        warned_idle &= logged
         prev_logged = logged
 
-        # Drop warned for users who are offline
-        warned &= logged
-
         rules = load_conf()
-
         for r in rules:
             for user in r["users"]:
-                if user == "*":
+                if user == "*" or user not in logged:
                     continue
-                if user not in logged:
-                    continue
-                usage = state["usage"].get(user, 0)
+                us = user_state(state, user)
+                usage = us["usage"]
+                extra = us["extra"]
+                warn = r["warn"]
+                quota = (r["maxday"] + extra) if r["maxday"] > 0 else None
 
-                if r["maxday"] > 0 and usage >= r["maxday"] + r["extra"]:
-                    if user not in warned:
-                        send_notify(user, "Time limit",
-                                    f"Daily limit reached. Logout in {r['warn']} min.")
-                        warned.add(user)
-                        threading.Timer(
-                            r["warn"] * 60,
-                            lambda u=user: terminate_session(u)
-                        ).start()
-                    continue
+                # --- Usage increment (once per USAGE_TICK seconds) ---
+                if time.time() - us["last_usage_tick"] >= USAGE_TICK:
+                    us["usage"] = usage + 1
+                    us["last_usage_tick"] = time.time()
+                    usage = us["usage"]
+                    state_dirty = True
 
+                rule, interval, next_start = find_rule(user, now)
+
+                # --- Idle check ---
                 if r["maxidle"] > 0:
                     idle = get_idle_minutes(user)
                     if idle is not None and idle >= r["maxidle"]:
-                        if user not in warned:
+                        if user not in warned_idle:
                             send_notify(user, "Idle",
-                                        f"Session will end in {r['warn']} min.")
-                            warned.add(user)
-                            threading.Timer(
-                                r["warn"] * 60,
-                                lambda u=user: terminate_session(u)
-                            ).start()
-                        continue
+                                        f"Session will end in {warn} min.")
+                            warned_idle.add(user)
+                        if idle >= r["maxidle"] + (warn / 60.0):
+                            terminate_session(user)
+                            warned_idle.discard(user)
+                            continue
+                    else:
+                        warned_idle.discard(user)
 
-                if r["notify"] > 0 and r["maxday"] > 0:
-                    last = last_notify.get(user, 0)
-                    if time.time() - last >= r["notify"] * 60:
-                        remain = r["maxday"] + r["extra"] - usage
-                        send_notify(user, "Time left", f"{int(remain)} min.")
-                        last_notify[user] = time.time()
+                # --- Forbidden time ---
+                if interval is None:
+                    if not us.get("forbidden_since"):
+                        us["forbidden_since"] = time.time()
+                        state_dirty = True
+                    elif time.time() - us["forbidden_since"] >= FORBIDDEN_GRACE:
+                        terminate_session(user)
+                        us["forbidden_since"] = 0
+                        warned_quota.discard(user)
+                        state_dirty = True
+                    continue
+                if us.get("forbidden_since"):
+                    us["forbidden_since"] = 0
+                    state_dirty = True
 
-                state["usage"][user] = usage + 1
-                warned.discard(user)
+                # --- Quota exhausted ---
+                if quota is not None and usage >= quota:
+                    terminate_session(user)
+                    warned_quota.discard(user)
+                    continue
 
-        save_state(state)
-        time.sleep(60)
+                # --- End-of-interval warning ---
+                t = now.hour * 60 + now.minute
+                interval_end = interval[1]
+                if interval_end - t <= warn and interval_end >= t:
+                    if warned_interval.get(user) != interval_end:
+                        remain = interval_end - t
+                        send_notify(user, "Time is up",
+                                    f"Allowed interval ends in {remain} min.")
+                        warned_interval[user] = interval_end
 
-# --- Socket server for GUI/CLI ---
-def socket_server():
-    try: os.unlink(SOCK)
-    except: pass
+                # --- Quota warning ---
+                if quota is not None and quota - usage <= warn and usage < quota:
+                    if user not in warned_quota:
+                        send_notify(user, "Time left",
+                                    f"{quota - usage} min until daily limit.")
+                        warned_quota.add(user)
+                elif quota is not None and quota - usage > warn:
+                    warned_quota.discard(user)
+
+                # --- Periodic notifications ---
+                if r["notify"] > 0 and quota is not None:
+                    if time.time() - us["last_notify"] >= r["notify"] * 60:
+                        send_notify(user, "Time left",
+                                    f"{max(0, quota - usage)} min.")
+                        us["last_notify"] = time.time()
+                        state_dirty = True
+
+        if state_dirty:
+            save_state(state)
+            state_dirty = False
+
+        time.sleep(TICK)
+
+# --- Socket server ---
+def socket_server(state_ref):
+    try:
+        os.unlink(SOCK)
+    except FileNotFoundError:
+        pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(SOCK)
     os.chmod(SOCK, 0o660)
-    try: os.chown(SOCK, 0, grp.getgrnam("parents").gr_gid)
-    except: pass
+    try:
+        os.chown(SOCK, 0, grp.getgrnam("parents").gr_gid)
+    except KeyError:
+        pass
     srv.listen(5)
     while True:
         conn, _ = srv.accept()
         try:
-            data = conn.recv(4096).decode()
+            data = conn.recv(65536).decode()
             req = json.loads(data)
             cmd = req.get("cmd")
             resp = {"ok": False}
+            state = load_state()
             if cmd == "list":
                 rules = load_conf()
-                state = load_state()
-                users = []
+                users = {}
                 for r in rules:
                     for u in r["users"]:
-                        if u == "*": continue
-                        users.append({"user": u, "usage": state["usage"].get(u, 0),
-                                      "maxday": r["maxday"], "extra": r["extra"],
-                                      "notify": r["notify"], "warn": r["warn"], "maxidle": r["maxidle"]})
+                        if u == "*":
+                            continue
+                        us = user_state(state, u)
+                        users[u] = {
+                            "usage": us["usage"],
+                            "extra": us["extra"],
+                            "maxday": r["maxday"],
+                            "warn": r["warn"],
+                            "notify": r["notify"],
+                            "maxidle": r["maxidle"],
+                        }
                 resp = {"ok": True, "users": users}
             elif cmd == "add_extra":
-                user = req["user"]; mins = req["minutes"]
-                rules = load_conf()
-                for r in rules:
-                    if user in r["users"]:
-                        r["extra"] += mins
-                save_conf(rules)
-                resp = {"ok": True}
+                user = req["user"]
+                mins = int(req["minutes"])
+                us = user_state(state, user)
+                us["extra"] = max(0, us["extra"] + mins)
+                save_state(state)
+                # Keep the in-memory copy in sync so the main loop
+                # sees the change immediately.
+                if state_ref[0] is not None:
+                    us2 = user_state(state_ref[0], user)
+                    us2["extra"] = us["extra"]
+                resp = {"ok": True, "extra": us["extra"]}
             elif cmd == "set_notify":
-                user = req["user"]; val = req["value"]
-                rules = load_conf()
-                for r in rules:
-                    if user in r["users"]: r["notify"] = val
-                save_conf(rules)
-                resp = {"ok": True}
+                resp = {"ok": False,
+                        "error": "NOTIFY is a config field; edit tkpr.conf"}
             conn.send(json.dumps(resp).encode())
         except Exception as e:
-            try: conn.send(json.dumps({"ok": False, "error": str(e)}).encode())
-            except: pass
+            try:
+                conn.send(json.dumps({"ok": False, "error": str(e)}).encode())
+            except Exception:
+                pass
         finally:
             conn.close()
 
+# --- Entry point ---
 if __name__ == "__main__":
     os.makedirs("/var/lib/tkpr", exist_ok=True)
     log("tkprd started")
-    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
-    threading.Thread(target=socket_server, daemon=True).start()
-    main_loop()
+
+    state_ref = [None]
+
+    def on_sigterm(signum, frame):
+        if state_ref[0] is not None:
+            try:
+                save_state(state_ref[0])
+            except Exception:
+                pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, on_sigterm)
+    signal.signal(signal.SIGINT, on_sigterm)
+
+    threading.Thread(target=socket_server, args=(state_ref,), daemon=True).start()
+
+    try:
+        main_loop(state_ref)
+    finally:
+        if state_ref[0] is not None:
+            try:
+                save_state(state_ref[0])
+            except Exception:
+                pass
