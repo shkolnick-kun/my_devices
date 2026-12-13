@@ -1,11 +1,30 @@
-# TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY:EXTRA
-# TIMES: Al=все дни, Wk=будни; интервалы через запятую: Mo,Tu 08:00-09:30,14:00-16:00
-# MAXIDLE: минуты бездействия до выхода (0=выкл)
-# MAXDAY: дневной лимит минут (0=без лимита)
-# WARN: за сколько минут предупредить о выходе (мин 1)
-# NOTIFY: период уведомлений минут (0=выкл)
-# EXTRA: бонусные минуты на сегодня (сбрасывается в полночь)
+# tkpr configuration
+# Format: TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY
+#
+#   TIMES   - days and optional intervals. Time is HHMM (no colon).
+#             Al = all days, Wk = weekdays (Mon-Fri).
+#             Days can also be listed: Mo,Tu,We,Th,Fr
+#             Examples:
+#               Al
+#               Wk 0800-0930,1400-1600
+#               Al 0800-2200
+#               Sa,Su 1000-1200
+#   USERS   - comma-separated usernames. "*" = all users.
+#   MAXIDLE - idle timeout in minutes before logout. 0 = disabled.
+#   MAXDAY  - daily limit in minutes. 0 = no limit.
+#   WARN    - minutes before termination to show a warning. Minimum 1.
+#   NOTIFY  - periodic notification interval in minutes. 0 = disabled.
+#
+# Lines starting with "#" and empty lines are ignored.
+# The daemon reads this file every 10 seconds. It never writes to it.
+# Bonus minutes are stored in /var/lib/tkpr/state.json and are
+# managed via tkprctl add-extra or the parent GUI.
 
-Wk:child:30:120:5:15:0
-Sa,Su:child:45:180:5:30:0
-Al:*:0:0:5:0:0
+# Example rules:
+# Wk:child:30:120:5:15
+# Sa,Su:child:45:180:5:30
+# Al:*:0:0:5:0
+
+# Example with intervals (time in HHMM):
+# Wk 0800-0930,1400-1600:child:30:120:5:15
+# Sa,Su 1000-1200,1500-1800:child:45:180:5:30

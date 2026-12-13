@@ -49,7 +49,10 @@ def load_conf():
                     continue
                 parts = line.split(":")
                 if len(parts) < 6:
+                    log(f"load_conf: too few fields, skipped: {line!r}")
                     continue
+                if len(parts) > 6:
+                    log(f"load_conf: extra fields ignored: {line!r}")
                 times, users, maxidle, maxday, warn, notify = parts[:6]
                 try:
                     rules.append({
@@ -195,8 +198,10 @@ def parse_times(times_str, now):
     for iv in parts[1].split(","):
         try:
             start, end = iv.split("-")
-            sh, sm = map(int, start.split(":"))
-            eh, em = map(int, end.split(":"))
+            sh, sm = int(start[:2]), int(start[2:])
+            eh, em = int(end[:2]), int(end[2:])
+            if not (0 <= sh < 24 and 0 <= sm < 60 and 0 <= eh < 24 and 0 <= em < 60):
+                continue
             intervals.append((sh * 60 + sm, eh * 60 + em))
         except Exception:
             continue
@@ -448,8 +453,6 @@ def socket_server(state_ref):
                 us = user_state(state, user)
                 us["extra"] = max(0, us["extra"] + mins)
                 save_state(state)
-                # Keep the in-memory copy in sync so the main loop
-                # sees the change immediately.
                 if state_ref[0] is not None:
                     us2 = user_state(state_ref[0], user)
                     us2["extra"] = us["extra"]
