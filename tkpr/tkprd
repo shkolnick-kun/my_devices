@@ -29,7 +29,7 @@ LOG = "/var/log/tkprd.log"
 
 TICK = 10             # seconds between main loop iterations
 USAGE_TICK = 60       # seconds between usage increments
-FORBIDDEN_GRACE = 60  # seconds before terminating a session in forbidden time
+FORBIDDEN_GRACE = 20  # seconds before terminating a session in forbidden time
 
 CONF_LOCK = threading.RLock()
 
@@ -801,6 +801,7 @@ def main_loop(store):
                 fs = us2.get("forbidden_since") or 0
                 if not fs:
                     store.update(user, forbidden_since=time.time())
+                    send_notify(user, "Forbidden time", f"Session will end in {FORBIDDEN_GRACE} sec.")
                 elif time.time() - fs >= FORBIDDEN_GRACE:
                     request_terminate(store, user)
                     store.update(user, forbidden_since=0)
