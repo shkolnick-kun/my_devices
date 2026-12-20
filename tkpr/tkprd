@@ -74,7 +74,6 @@ def load_conf():
 
 # --- Config write helpers ---
 def _split_conf_line(line):
-    """Разбить строку конфига на 6 полей или вернуть None."""
     parts = line.split(":")
     if len(parts) < 6:
         return None
@@ -84,7 +83,6 @@ def _format_conf_line(times, users, maxidle, maxday, warn, notify):
     return f"{times}:{users}:{maxidle}:{maxday}:{warn}:{notify}"
 
 def _read_conf_raw():
-    """Вернуть список строк файла (как есть, с комментариями)."""
     try:
         with open(CONF) as f:
             return f.readlines()
@@ -92,21 +90,13 @@ def _read_conf_raw():
         return []
 
 def _write_conf_raw(lines):
-    """Атомарно записать список строк в CONF."""
     os.makedirs(os.path.dirname(CONF), exist_ok=True)
     tmp = CONF + ".tmp"
     with open(tmp, "w") as f:
         f.writelines(lines)
     os.replace(tmp, CONF)
 
-def _user_in_line(fields, username):
-    return username in [u.strip() for u in fields[1].split(",")]
-
 def build_times(days, intervals):
-    """Собрать строку TIMES из days ('Al'|'Wk'|list) и intervals (list [s,e]).
-
-    Возвращает (times_str, error).
-    """
     if days == "Al":
         days_part = "Al"
     elif days == "Wk":
@@ -147,11 +137,6 @@ def validate_rule_fields(maxidle, maxday, warn, notify):
     return None
 
 def parse_times_struct(times_str):
-    """Разобрать TIMES в (days, intervals).
-
-    days: 'Al' | 'Wk' | list of day codes
-    intervals: list of [start_min, end_min] (в минутах от полуночи)
-    """
     parts = times_str.split()
     if not parts:
         return "Al", []
@@ -171,29 +156,65 @@ def parse_times_struct(times_str):
                 intervals.append([sh * 60 + sm, eh * 60 + em])
     return days, intervals
 
-def set_rule_in_conf(username, days, intervals, maxidle, maxday, warn, notify):
-    """Атомарно записать правило пользователя в CONF.
+def _days_cover(day_spec, dow):
+    """Покрывает ли day_spec ('Al'|'Wk'|list) день недели dow (0=Mo)."""
+    if day_spec == "Al":
+        return True
+    if day_spec == "Wk":
+        return dow < 5
+    return DAYS[dow] in day_spec
 
-    Если пользователь уже есть в строке один — строка заменяется.
-    Если в строке есть другие — пользователь убирается из неё,
-    новая строка добавляется отдельно.
-    Возвращает (times_str, error).
+def _rule_covers_day(r, dow):
+    days, _ = parse_times_struct(r["times"])
+    return _days_cover(days, dow)
+
+def get_rules_from_conf(username):
+    """Вернуть список правил пользователя (явные; если нет — '*').
+
+    Явные возвращаются всегда, если они есть (все), с is_wildcard=False.
+    Если явных нет — все '*' с is_wildcard=True.
     """
-    err = validate_rule_fields(maxidle, maxday, warn, notify)
-    if err:
-        return None, err
-    times, err = build_times(days, intervals)
-    if err:
-        return None, err
+    rules = load_conf()
+    explicit = [r for r in rules if username in r["users"]]
+    if explicit:
+        source = explicit
+        is_wc = False
+    else:
+        source = [r for r in rules if "*" in r["users"]]
+        is_wc = True
+    result = []
+    for r in source:
+        days, intervals = parse_times_struct(r["times"])
+        result.append({
+            "days": days,
+            "intervals": intervals,
+            "maxidle": r["maxidle"],
+            "maxday": r["maxday"],
+            "warn": r["warn"],
+            "notify": r["notify"],
+            "is_wildcard": is_wc,
+        })
+    return result
 
-    new_line = _format_conf_line(times, username,
-                                 int(maxidle), int(maxday),
-                                 int(warn), int(notify)) + "\n"
+def set_rules_in_conf(username, rules):
+    """Заменить все явные правила пользователя на список rules."""
+    built = []
+    for i, r in enumerate(rules):
+        err = validate_rule_fields(r.get("maxidle", 0), r.get("maxday", 0),
+                                   r.get("warn", 5), r.get("notify", 0))
+        if err:
+            return None, f"rule {i}: {err}"
+        times, err = build_times(r.get("days"), r.get("intervals") or [])
+        if err:
+            return None, f"rule {i}: {err}"
+        built.append(_format_conf_line(
+            times, username,
+            int(r.get("maxidle", 0)), int(r.get("maxday", 0)),
+            int(r.get("warn", 5)), int(r.get("notify", 0))) + "\n")
 
     with CONF_LOCK:
         lines = _read_conf_raw()
         out = []
-        replaced = False
         for line in lines:
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
@@ -205,24 +226,20 @@ def set_rule_in_conf(username, days, intervals, maxidle, maxday, warn, notify):
                 continue
             users = [u.strip() for u in fields[1].split(",") if u.strip()]
             if username in users:
-                if len(users) == 1:
-                    out.append(new_line)
-                    replaced = True
-                else:
-                    users = [u for u in users if u != username]
+                users = [u for u in users if u != username]
+                if users:
                     fields[1] = ",".join(users)
                     out.append(_format_conf_line(*fields) + "\n")
             else:
                 out.append(line)
-        if not replaced:
-            if out and not out[-1].endswith("\n"):
-                out[-1] += "\n"
-            out.append(new_line)
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out.extend(built)
         _write_conf_raw(out)
-    return times, None
+    return [b.split(":")[0] for b in built], None
 
-def delete_rule_in_conf(username):
-    """Убрать username из USERS; если строка опустеет — удалить её."""
+def delete_rules_in_conf(username):
+    """Удалить все явные правила пользователя."""
     with CONF_LOCK:
         lines = _read_conf_raw()
         out = []
@@ -240,44 +257,75 @@ def delete_rule_in_conf(username):
             if username in users:
                 removed = True
                 users = [u for u in users if u != username]
-                if not users:
-                    continue
-                fields[1] = ",".join(users)
-                out.append(_format_conf_line(*fields) + "\n")
+                if users:
+                    fields[1] = ",".join(users)
+                    out.append(_format_conf_line(*fields) + "\n")
             else:
                 out.append(line)
         if removed:
             _write_conf_raw(out)
         return removed
 
-def get_rule_from_conf(username):
-    """Вернуть структурированное правило для пользователя (явное или '*').
-
-    Возвращает dict или None.
-    """
+def get_wildcard_rules_from_conf():
     rules = load_conf()
-    explicit = [r for r in rules if username in r["users"]]
-    wildcard = [r for r in rules if "*" in r["users"]]
-    for r in explicit + wildcard:
-        days, intervals = parse_times_struct(r["times"])
-        return {
-            "days": days,
-            "intervals": intervals,
-            "maxidle": r["maxidle"],
-            "maxday": r["maxday"],
-            "warn": r["warn"],
-            "notify": r["notify"],
-            "is_wildcard": r not in explicit,
-            "has_explicit": r in explicit,
-        }
-    return None
+    result = []
+    for r in rules:
+        if "*" in r["users"]:
+            days, intervals = parse_times_struct(r["times"])
+            result.append({
+                "days": days,
+                "intervals": intervals,
+                "maxidle": r["maxidle"],
+                "maxday": r["maxday"],
+                "warn": r["warn"],
+                "notify": r["notify"],
+                "is_wildcard": True,
+            })
+    return result
+
+def set_wildcard_rules_in_conf(rules):
+    built = []
+    for i, r in enumerate(rules):
+        err = validate_rule_fields(r.get("maxidle", 0), r.get("maxday", 0),
+                                   r.get("warn", 5), r.get("notify", 0))
+        if err:
+            return None, f"rule {i}: {err}"
+        times, err = build_times(r.get("days"), r.get("intervals") or [])
+        if err:
+            return None, f"rule {i}: {err}"
+        built.append(_format_conf_line(
+            times, "*",
+            int(r.get("maxidle", 0)), int(r.get("maxday", 0)),
+            int(r.get("warn", 5)), int(r.get("notify", 0))) + "\n")
+
+    with CONF_LOCK:
+        lines = _read_conf_raw()
+        out = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                out.append(line)
+                continue
+            fields = _split_conf_line(line)
+            if fields is None:
+                out.append(line)
+                continue
+            users = [u.strip() for u in fields[1].split(",") if u.strip()]
+            if "*" in users:
+                users = [u for u in users if u != "*"]
+                if users:
+                    fields[1] = ",".join(users)
+                    out.append(_format_conf_line(*fields) + "\n")
+            else:
+                out.append(line)
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out.extend(built)
+        _write_conf_raw(out)
+    return [b.split(":")[0] for b in built], None
 
 def list_system_users():
-    """Все системные пользователи + пометка, есть ли правило.
-
-    Источник: pwd.getpwall(); фильтр uid >= 1000, shell не nologin/false.
-    Плюс пользователи из правил, даже если они не прошли фильтр.
-    """
+    """Все системные пользователи, кроме членов группы parents."""
     rules = load_conf()
     explicit_users = set()
     has_wildcard_rule = False
@@ -288,12 +336,25 @@ def list_system_users():
             else:
                 explicit_users.add(u)
 
+    parents_gid = _get_parents_gid()
+
+    def is_parent(name):
+        if parents_gid is None:
+            return False
+        try:
+            p = pwd.getpwnam(name)
+        except KeyError:
+            return False
+        return parents_gid in os.getgrouplist(p.pw_name, p.pw_gid)
+
     result = []
     seen = set()
     for p in pwd.getpwall():
         if p.pw_uid < 1000:
             continue
         if p.pw_shell.endswith("nologin") or p.pw_shell.endswith("false"):
+            continue
+        if is_parent(p.pw_name):
             continue
         seen.add(p.pw_name)
         display = (p.pw_gecos or "").split(",")[0].strip() or p.pw_name
@@ -305,13 +366,14 @@ def list_system_users():
             "is_wildcard": (not has_rule) and has_wildcard_rule,
         })
 
-    # пользователи из правил, не попавшие в getpwall (uid < 1000 и т.п.)
     for u in explicit_users:
         if u in seen:
             continue
         try:
             p = pwd.getpwnam(u)
         except KeyError:
+            continue
+        if is_parent(u):
             continue
         display = (p.pw_gecos or "").split(",")[0].strip() or p.pw_name
         result.append({
@@ -325,11 +387,6 @@ def list_system_users():
     return result
 
 # --- State store (thread-safe) ---
-# Единый объект состояния с мьютексом.
-# Правило: одно поле — один писатель.
-#   usage, last_usage_tick, last_notify, forbidden_since — пишет main_loop
-#   extra — пишет только add_extra()
-#   terminating — пишет только claim_terminate() / _do_terminate()
 class StateStore:
     def __init__(self, path):
         self._path = path
@@ -337,7 +394,6 @@ class StateStore:
         self._state = {"date": datetime.date.today().isoformat(), "users": {}}
         self._dirty = False
 
-    # --- internal (call under lock) ---
     def _load_locked(self):
         try:
             with open(self._path) as f:
@@ -351,8 +407,6 @@ class StateStore:
         if "usage" in data:
             for u, v in data.pop("usage", {}).items():
                 data["users"].setdefault(u, {})["usage"] = v
-        # Сброс terminating при загрузке: поток _do_terminate
-        # мог не успеть завершиться при прошлом завершении демона.
         for u in data["users"].values():
             u["terminating"] = False
         return data
@@ -370,14 +424,11 @@ class StateStore:
         u.setdefault("usage", 0)
         u.setdefault("extra", 0)
         u.setdefault("last_notify", 0)
-        # Инициализируем текущим временем, чтобы первый инкремент usage
-        # не был мгновенным (в т.ч. после смены дня).
         u.setdefault("last_usage_tick", time.time())
         u.setdefault("forbidden_since", 0)
         u.setdefault("terminating", False)
         return u
 
-    # --- public ---
     def load(self):
         with self._lock:
             self._state = self._load_locked()
@@ -397,13 +448,11 @@ class StateStore:
             return False
 
     def get_user(self, username):
-        """Возвращает копию полей пользователя (для чтения в main_loop)."""
         with self._lock:
             u = self._user_locked(username)
             return dict(u)
 
     def update(self, username, **fields):
-        """Атомарно обновляет указанные поля пользователя."""
         with self._lock:
             u = self._user_locked(username)
             changed = False
@@ -415,7 +464,6 @@ class StateStore:
                 self._dirty = True
 
     def update_last_notify_if_zero(self, username, value):
-        """Пишет last_notify, только если он ещё 0 (не сброшен add_extra)."""
         with self._lock:
             u = self._user_locked(username)
             if u["last_notify"] == 0:
@@ -425,21 +473,14 @@ class StateStore:
             return False
 
     def add_extra(self, username, minutes):
-        """Атомарно меняет extra. Возвращает новое значение."""
         with self._lock:
             u = self._user_locked(username)
             u["extra"] = max(0, u["extra"] + minutes)
-            # Сбрасываем last_notify, чтобы штатное уведомление
-            # «Time left» ушло на ближайшем тике.
             u["last_notify"] = 0
             self._dirty = True
             return u["extra"]
 
     def claim_terminate(self, username):
-        """True, если этот вызов поставил флаг terminating.
-
-        Повторные запросы, пока флаг стоит, возвращают False.
-        """
         with self._lock:
             u = self._user_locked(username)
             if u["terminating"]:
@@ -449,7 +490,6 @@ class StateStore:
             return True
 
     def snapshot(self):
-        """Глубокая копия состояния для list в сокет-сервере."""
         with self._lock:
             return json.loads(json.dumps(self._state))
 
@@ -572,26 +612,46 @@ def match_intervals(intervals, now):
 def find_rule(rules, username, now):
     """Return (rule, interval, next_start, found).
 
-    found=False  -> для пользователя нет правила (ни явного, ни '*').
-    found=True   -> правило есть; interval=None означает 'сейчас запрещено'.
-    Приоритет: явное правило важнее '*', независимо от порядка строк.
+    Приоритет: для текущего дня, если есть явное правило, покрывающее
+    сегодняшний день — рассматриваются только явные правила (все).
+    Иначе — '*' правила.
+
+    Возвращает первое правило, которое сейчас разрешает.
+    Если ни одно не разрешает — первое правило с interval=None
+    и ближайшим next_start среди всех.
     """
-    explicit_idx = [i for i, r in enumerate(rules) if username in r["users"]]
-    wildcard_idx = [i for i, r in enumerate(rules)
-                    if "*" in r["users"] and i not in explicit_idx]
-    for i in explicit_idx + wildcard_idx:
-        r = rules[i]
+    dow = now.weekday()
+    explicit = [r for r in rules if username in r["users"]]
+    wildcard = [r for r in rules if "*" in r["users"]]
+
+    # Приоритет по дню: явное правило, покрывающее сегодня, важнее '*'.
+    explicit_today = [r for r in explicit if _rule_covers_day(r, dow)]
+    if explicit_today:
+        candidates = explicit_today
+    else:
+        candidates = wildcard
+
+    first_forbidden = None
+    nearest_start = None
+    for r in candidates:
         intervals = parse_times(r["times"], now)
         if intervals is None:
             continue
         if not intervals:
-            # день не разрешён -> правило есть, но сейчас запрещено
-            return r, None, None, True
+            if first_forbidden is None:
+                first_forbidden = r
+            continue
         cur, nxt = match_intervals(intervals, now)
         if cur is not None:
             return r, cur, nxt, True
-        # день разрешён, но время вне интервала -> запрещено
-        return r, None, nxt, True
+        if nxt is not None:
+            if nearest_start is None or nxt < nearest_start:
+                nearest_start = nxt
+        if first_forbidden is None:
+            first_forbidden = r
+
+    if first_forbidden is not None:
+        return first_forbidden, None, nearest_start, True
     return None, None, None, False
 
 # --- Notifications / termination ---
@@ -631,7 +691,6 @@ def send_notify(username, title, msg):
         log(f"send_notify: exception for {username}: {e!r}")
         return False
 
-# Завершение сессии вынесено в отдельный поток.
 def _do_terminate(store, username):
     try:
         log(f"TERMINATING {username}")
@@ -654,7 +713,6 @@ def _do_terminate(store, username):
         store.update(username, terminating=False)
 
 def request_terminate(store, username):
-    """Ставит флаг terminating и запускает поток. Повторные запросы игнорируются."""
     if not store.claim_terminate(username):
         return False
     threading.Thread(target=_do_terminate, args=(store, username), daemon=True).start()
@@ -671,7 +729,6 @@ def main_loop(store):
         now = datetime.datetime.now()
         today = now.date().isoformat()
 
-        # Смена дня — через store.
         if store.reset_day(today):
             warned_quota.clear()
             warned_interval.clear()
@@ -679,8 +736,6 @@ def main_loop(store):
 
         logged = get_logged_in_users()
 
-        # При новом логине — сброс last_usage_tick, чтобы первый
-        # инкремент usage не был мгновенным.
         for user in logged - prev_logged:
             warned_quota.discard(user)
             warned_interval.pop(user, None)
@@ -693,21 +748,15 @@ def main_loop(store):
         warned_idle &= logged
         prev_logged = logged
 
-        # Конфиг читается один раз на тик.
         rules = load_conf()
 
-        # Один проход по залогиненным пользователям; правило ищем через
-        # find_rule (явное важнее '*'). Двойной обработки нет.
         for user in logged:
-            # Снимок полей пользователя.
             us = store.get_user(user)
             if us.get("terminating"):
-                # Пока идёт завершение — пропускаем пользователя.
                 continue
 
             rule, interval, next_start, found = find_rule(rules, user, now)
             if not found:
-                # Правила для пользователя нет -> не ограничен.
                 if us.get("forbidden_since"):
                     store.update(user, forbidden_since=0)
                 continue
@@ -718,7 +767,6 @@ def main_loop(store):
             warn = r["warn"]
             quota = (r["maxday"] + extra) if r["maxday"] > 0 else None
 
-            # Инкремент usage.
             if time.time() - us["last_usage_tick"] >= USAGE_TICK:
                 usage += 1
                 store.update(user,
@@ -742,7 +790,6 @@ def main_loop(store):
 
             # --- forbidden time ---
             if interval is None:
-                # Перечитываем forbidden_since: мог быть обновлён выше.
                 us2 = store.get_user(user)
                 fs = us2.get("forbidden_since") or 0
                 if not fs:
@@ -785,8 +832,6 @@ def main_loop(store):
                 if time.time() - us["last_notify"] >= r["notify"] * 60:
                     send_notify(user, "Time left",
                                 f"{max(0, quota - usage)} min.")
-                    # Не перезаписываем last_notify, если add_extra его сбросил
-                    # между нашим снимком и записью.
                     store.update_last_notify_if_zero(user, time.time())
 
         store.flush()
@@ -799,7 +844,6 @@ def peer_uid(conn):
     pid, uid, gid = struct.unpack("3i", creds)
     return uid
 
-# Кэш gid группы parents: вычисляем один раз при первом обращении.
 _PARENTS_GID = None
 _PARENTS_GID_DONE = False
 
@@ -861,7 +905,6 @@ def socket_server(store):
             resp = {"ok": False}
 
             if cmd == "list":
-                # Снимок под локом.
                 snap = store.snapshot()
                 rules = load_conf()
                 wildcard_present = any("*" in r["users"] for r in rules)
@@ -888,10 +931,7 @@ def socket_server(store):
             elif cmd == "add_extra":
                 user = req["user"]
                 mins = int(req["minutes"])
-                # Атомарное изменение extra + сброс last_notify.
                 new_extra = store.add_extra(user, mins)
-                # Сразу сбрасываем на диск, чтобы бонус не потерялся
-                # при падении демона до следующего тика.
                 store.flush(force=True)
                 resp = {"ok": True, "extra": new_extra}
 
@@ -901,42 +941,48 @@ def socket_server(store):
                 except Exception as e:
                     resp = {"ok": False, "error": str(e)}
 
-            elif cmd == "get_rule":
+            elif cmd == "get_rules":
                 user = req.get("user")
                 if not user:
                     resp = {"ok": False, "error": "user required"}
                 else:
-                    resp = {"ok": True, "rule": get_rule_from_conf(user)}
+                    resp = {"ok": True, "rules": get_rules_from_conf(user)}
 
-            elif cmd == "set_rule":
+            elif cmd == "set_rules":
                 user = req.get("user")
+                rules = req.get("rules")
                 if not user:
                     resp = {"ok": False, "error": "user required"}
+                elif not isinstance(rules, list):
+                    resp = {"ok": False, "error": "rules must be a list"}
                 else:
-                    days = req.get("days")
-                    intervals = req.get("intervals") or []
-                    try:
-                        maxidle = int(req.get("maxidle", 0))
-                        maxday = int(req.get("maxday", 0))
-                        warn = int(req.get("warn", 5))
-                        notify = int(req.get("notify", 0))
-                    except (TypeError, ValueError) as e:
-                        resp = {"ok": False, "error": f"bad numeric field: {e}"}
+                    times_list, err = set_rules_in_conf(user, rules)
+                    if err:
+                        resp = {"ok": False, "error": err}
                     else:
-                        times, err = set_rule_in_conf(
-                            user, days, intervals, maxidle, maxday, warn, notify)
-                        if err:
-                            resp = {"ok": False, "error": err}
-                        else:
-                            resp = {"ok": True, "times": times}
+                        resp = {"ok": True, "times": times_list}
 
-            elif cmd == "delete_rule":
+            elif cmd == "delete_rules":
                 user = req.get("user")
                 if not user:
                     resp = {"ok": False, "error": "user required"}
                 else:
-                    removed = delete_rule_in_conf(user)
+                    removed = delete_rules_in_conf(user)
                     resp = {"ok": True, "removed": removed}
+
+            elif cmd == "get_wildcard_rules":
+                resp = {"ok": True, "rules": get_wildcard_rules_from_conf()}
+
+            elif cmd == "set_wildcard_rules":
+                rules = req.get("rules")
+                if not isinstance(rules, list):
+                    resp = {"ok": False, "error": "rules must be a list"}
+                else:
+                    times_list, err = set_wildcard_rules_in_conf(rules)
+                    if err:
+                        resp = {"ok": False, "error": err}
+                    else:
+                        resp = {"ok": True, "times": times_list}
 
             elif cmd == "set_notify":
                 resp = {"ok": False,
