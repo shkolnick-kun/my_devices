@@ -18,7 +18,7 @@
 # License along with this program.  If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os, sys, time, json, socket, signal, subprocess, datetime, threading
+import os, sys, time, json, socket, signal, subprocess, datetime, threading, re
 import struct
 import pwd, grp
 
@@ -30,6 +30,8 @@ LOG = "/var/log/tkprd.log"
 TICK = 10             # seconds between main loop iterations
 USAGE_TICK = 60       # seconds between usage increments
 FORBIDDEN_GRACE = 60  # seconds before terminating a session in forbidden time
+
+CONF_LOCK = threading.RLock()
 
 # --- Logging ---
 def log(msg):
@@ -69,6 +71,258 @@ def load_conf():
     except FileNotFoundError:
         pass
     return rules
+
+# --- Config write helpers ---
+def _split_conf_line(line):
+    """Разбить строку конфига на 6 полей или вернуть None."""
+    parts = line.split(":")
+    if len(parts) < 6:
+        return None
+    return [p.strip() for p in parts[:6]]
+
+def _format_conf_line(times, users, maxidle, maxday, warn, notify):
+    return f"{times}:{users}:{maxidle}:{maxday}:{warn}:{notify}"
+
+def _read_conf_raw():
+    """Вернуть список строк файла (как есть, с комментариями)."""
+    try:
+        with open(CONF) as f:
+            return f.readlines()
+    except FileNotFoundError:
+        return []
+
+def _write_conf_raw(lines):
+    """Атомарно записать список строк в CONF."""
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    with open(tmp, "w") as f:
+        f.writelines(lines)
+    os.replace(tmp, CONF)
+
+def _user_in_line(fields, username):
+    return username in [u.strip() for u in fields[1].split(",")]
+
+def build_times(days, intervals):
+    """Собрать строку TIMES из days ('Al'|'Wk'|list) и intervals (list [s,e]).
+
+    Возвращает (times_str, error).
+    """
+    if days == "Al":
+        days_part = "Al"
+    elif days == "Wk":
+        days_part = "Wk"
+    elif isinstance(days, list) and days:
+        bad = [d for d in days if d not in DAYS]
+        if bad:
+            return None, f"unknown day(s): {bad}"
+        ordered = [d for d in DAYS if d in days]
+        days_part = ",".join(ordered)
+    else:
+        return None, "days must be 'Al', 'Wk' or a non-empty list"
+
+    if not intervals:
+        return days_part, None
+
+    iv_parts = []
+    for iv in intervals:
+        if not (isinstance(iv, (list, tuple)) and len(iv) == 2):
+            return None, f"bad interval: {iv!r}"
+        s, e = int(iv[0]), int(iv[1])
+        if not (0 <= s < 1440 and 0 <= e <= 1440 and s < e):
+            return None, f"bad interval bounds: {s}-{e}"
+        iv_parts.append(f"{s // 60:02d}{s % 60:02d}-{e // 60:02d}{e % 60:02d}")
+    return days_part + " " + ",".join(iv_parts), None
+
+def validate_rule_fields(maxidle, maxday, warn, notify):
+    for name, val in (("maxidle", maxidle), ("maxday", maxday),
+                      ("warn", warn), ("notify", notify)):
+        try:
+            n = int(val)
+        except (TypeError, ValueError):
+            return f"{name} must be an integer"
+        if n < 0:
+            return f"{name} must be >= 0"
+    if int(warn) < 1:
+        return "warn must be >= 1"
+    return None
+
+def parse_times_struct(times_str):
+    """Разобрать TIMES в (days, intervals).
+
+    days: 'Al' | 'Wk' | list of day codes
+    intervals: list of [start_min, end_min] (в минутах от полуночи)
+    """
+    parts = times_str.split()
+    if not parts:
+        return "Al", []
+    days_part = parts[0]
+    if days_part in ("Al", "Wk"):
+        days = days_part
+    else:
+        days = [d for d in days_part.split(",") if d in DAYS]
+    intervals = []
+    if len(parts) > 1:
+        for iv in parts[1].split(","):
+            m = re.fullmatch(r"(\d{2})(\d{2})-(\d{2})(\d{2})", iv)
+            if not m:
+                continue
+            sh, sm, eh, em = map(int, m.groups())
+            if 0 <= sh < 24 and 0 <= sm < 60 and 0 <= eh < 24 and 0 <= em < 60:
+                intervals.append([sh * 60 + sm, eh * 60 + em])
+    return days, intervals
+
+def set_rule_in_conf(username, days, intervals, maxidle, maxday, warn, notify):
+    """Атомарно записать правило пользователя в CONF.
+
+    Если пользователь уже есть в строке один — строка заменяется.
+    Если в строке есть другие — пользователь убирается из неё,
+    новая строка добавляется отдельно.
+    Возвращает (times_str, error).
+    """
+    err = validate_rule_fields(maxidle, maxday, warn, notify)
+    if err:
+        return None, err
+    times, err = build_times(days, intervals)
+    if err:
+        return None, err
+
+    new_line = _format_conf_line(times, username,
+                                 int(maxidle), int(maxday),
+                                 int(warn), int(notify)) + "\n"
+
+    with CONF_LOCK:
+        lines = _read_conf_raw()
+        out = []
+        replaced = False
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                out.append(line)
+                continue
+            fields = _split_conf_line(line)
+            if fields is None:
+                out.append(line)
+                continue
+            users = [u.strip() for u in fields[1].split(",") if u.strip()]
+            if username in users:
+                if len(users) == 1:
+                    out.append(new_line)
+                    replaced = True
+                else:
+                    users = [u for u in users if u != username]
+                    fields[1] = ",".join(users)
+                    out.append(_format_conf_line(*fields) + "\n")
+            else:
+                out.append(line)
+        if not replaced:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += "\n"
+            out.append(new_line)
+        _write_conf_raw(out)
+    return times, None
+
+def delete_rule_in_conf(username):
+    """Убрать username из USERS; если строка опустеет — удалить её."""
+    with CONF_LOCK:
+        lines = _read_conf_raw()
+        out = []
+        removed = False
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                out.append(line)
+                continue
+            fields = _split_conf_line(line)
+            if fields is None:
+                out.append(line)
+                continue
+            users = [u.strip() for u in fields[1].split(",") if u.strip()]
+            if username in users:
+                removed = True
+                users = [u for u in users if u != username]
+                if not users:
+                    continue
+                fields[1] = ",".join(users)
+                out.append(_format_conf_line(*fields) + "\n")
+            else:
+                out.append(line)
+        if removed:
+            _write_conf_raw(out)
+        return removed
+
+def get_rule_from_conf(username):
+    """Вернуть структурированное правило для пользователя (явное или '*').
+
+    Возвращает dict или None.
+    """
+    rules = load_conf()
+    explicit = [r for r in rules if username in r["users"]]
+    wildcard = [r for r in rules if "*" in r["users"]]
+    for r in explicit + wildcard:
+        days, intervals = parse_times_struct(r["times"])
+        return {
+            "days": days,
+            "intervals": intervals,
+            "maxidle": r["maxidle"],
+            "maxday": r["maxday"],
+            "warn": r["warn"],
+            "notify": r["notify"],
+            "is_wildcard": r not in explicit,
+            "has_explicit": r in explicit,
+        }
+    return None
+
+def list_system_users():
+    """Все системные пользователи + пометка, есть ли правило.
+
+    Источник: pwd.getpwall(); фильтр uid >= 1000, shell не nologin/false.
+    Плюс пользователи из правил, даже если они не прошли фильтр.
+    """
+    rules = load_conf()
+    explicit_users = set()
+    has_wildcard_rule = False
+    for r in rules:
+        for u in r["users"]:
+            if u == "*":
+                has_wildcard_rule = True
+            else:
+                explicit_users.add(u)
+
+    result = []
+    seen = set()
+    for p in pwd.getpwall():
+        if p.pw_uid < 1000:
+            continue
+        if p.pw_shell.endswith("nologin") or p.pw_shell.endswith("false"):
+            continue
+        seen.add(p.pw_name)
+        display = (p.pw_gecos or "").split(",")[0].strip() or p.pw_name
+        has_rule = p.pw_name in explicit_users
+        result.append({
+            "user": p.pw_name,
+            "display": display,
+            "has_rule": has_rule,
+            "is_wildcard": (not has_rule) and has_wildcard_rule,
+        })
+
+    # пользователи из правил, не попавшие в getpwall (uid < 1000 и т.п.)
+    for u in explicit_users:
+        if u in seen:
+            continue
+        try:
+            p = pwd.getpwnam(u)
+        except KeyError:
+            continue
+        display = (p.pw_gecos or "").split(",")[0].strip() or p.pw_name
+        result.append({
+            "user": u,
+            "display": display,
+            "has_rule": True,
+            "is_wildcard": False,
+        })
+
+    result.sort(key=lambda x: x["user"])
+    return result
 
 # --- State store (thread-safe) ---
 # Единый объект состояния с мьютексом.
@@ -610,6 +864,7 @@ def socket_server(store):
                 # Снимок под локом.
                 snap = store.snapshot()
                 rules = load_conf()
+                wildcard_present = any("*" in r["users"] for r in rules)
                 users = []
                 seen = set()
                 for r in rules:
@@ -627,7 +882,8 @@ def socket_server(store):
                             "notify": r["notify"],
                             "maxidle": r["maxidle"],
                         })
-                resp = {"ok": True, "users": users}
+                resp = {"ok": True, "users": users,
+                        "wildcard_present": wildcard_present}
 
             elif cmd == "add_extra":
                 user = req["user"]
@@ -638,6 +894,49 @@ def socket_server(store):
                 # при падении демона до следующего тика.
                 store.flush(force=True)
                 resp = {"ok": True, "extra": new_extra}
+
+            elif cmd == "users":
+                try:
+                    resp = {"ok": True, "users": list_system_users()}
+                except Exception as e:
+                    resp = {"ok": False, "error": str(e)}
+
+            elif cmd == "get_rule":
+                user = req.get("user")
+                if not user:
+                    resp = {"ok": False, "error": "user required"}
+                else:
+                    resp = {"ok": True, "rule": get_rule_from_conf(user)}
+
+            elif cmd == "set_rule":
+                user = req.get("user")
+                if not user:
+                    resp = {"ok": False, "error": "user required"}
+                else:
+                    days = req.get("days")
+                    intervals = req.get("intervals") or []
+                    try:
+                        maxidle = int(req.get("maxidle", 0))
+                        maxday = int(req.get("maxday", 0))
+                        warn = int(req.get("warn", 5))
+                        notify = int(req.get("notify", 0))
+                    except (TypeError, ValueError) as e:
+                        resp = {"ok": False, "error": f"bad numeric field: {e}"}
+                    else:
+                        times, err = set_rule_in_conf(
+                            user, days, intervals, maxidle, maxday, warn, notify)
+                        if err:
+                            resp = {"ok": False, "error": err}
+                        else:
+                            resp = {"ok": True, "times": times}
+
+            elif cmd == "delete_rule":
+                user = req.get("user")
+                if not user:
+                    resp = {"ok": False, "error": "user required"}
+                else:
+                    removed = delete_rule_in_conf(user)
+                    resp = {"ok": True, "removed": removed}
 
             elif cmd == "set_notify":
                 resp = {"ok": False,
