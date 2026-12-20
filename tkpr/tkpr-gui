@@ -18,290 +18,531 @@
 # License along with this program.  If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os, sys, json, socket, re
+import os, sys, json, socket
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QListWidget, QPushButton, QLabel, QInputDialog, QTabWidget,
-    QTableWidget, QTableWidgetItem, QMessageBox, QHeaderView,
+    QComboBox, QPushButton, QLabel, QDialog, QDialogButtonBox,
+    QRadioButton, QCheckBox, QButtonGroup, QGroupBox, QFormLayout,
+    QSpinBox, QTimeEdit, QScrollArea, QMessageBox, QFrame,
+    QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView,
 )
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QTimer, QTime, Qt
 
 SOCK = "/run/tkpr.sock"
 CONF = "/etc/tkpr/tkpr.conf"
 
+DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+DAY_LABELS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
 # --- Socket ---
-def send(req):
+def send(req, timeout=5):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(SOCK)
-    s.send(json.dumps(req).encode())
-    data = s.recv(65536).decode()
-    s.close()
+    s.settimeout(timeout)
+    try:
+        s.connect(SOCK)
+        s.sendall(json.dumps(req).encode())
+        data = s.recv(65536).decode()
+    finally:
+        s.close()
     return json.loads(data)
 
-# --- Config parsing ---
-DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+# --- Time helpers ---
+def minutes_to_qtime(m):
+    """m: minutes from midnight (0..1439). Return QTime."""
+    return QTime((m // 60) % 24, m % 60)
 
-def parse_times(times_str):
-    """Parse a TIMES field. Return (days_part, intervals) or None."""
-    parts = times_str.split()
-    if not parts:
-        return None
-    days_part = parts[0]
-    if days_part not in ("Al", "Wk"):
-        for d in days_part.split(","):
-            if d not in DAYS:
-                return None
-    intervals = []
-    if len(parts) > 1:
-        for iv in parts[1].split(","):
-            m = re.fullmatch(r"(\d{2})(\d{2})-(\d{2})(\d{2})", iv)
-            if not m:
-                return None
-            sh, sm, eh, em = map(int, m.groups())
-            if not (0 <= sh < 24 and 0 <= sm < 60 and 0 <= eh < 24 and 0 <= em < 60):
-                return None
-            intervals.append(iv)
-    return days_part, intervals
+def qtime_to_minutes(t):
+    return t.hour() * 60 + t.minute()
 
-def validate_rule(times, users, maxidle, maxday, warn, notify):
-    """Return None if valid, else an error string."""
-    if not users.strip():
-        return "USERS must not be empty"
-    for u in users.split(","):
-        if not u.strip():
-            return "USERS contains an empty entry"
-    p = parse_times(times)
-    if p is None:
-        return "TIMES: invalid format (use 'Al', 'Wk', 'Mo,Tu' etc., optional 'HHMM-HHMM' intervals)"
-    for name, val in (("MAXIDLE", maxidle), ("MAXDAY", maxday),
-                      ("WARN", warn), ("NOTIFY", notify)):
+def format_minutes(m):
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+def format_times_for_display(days, intervals):
+    """Human-readable schedule for the card."""
+    if days == "Al":
+        d = "Все дни"
+    elif days == "Wk":
+        d = "Будни"
+    else:
+        d = ", ".join(DAY_LABELS[DAYS.index(x)] for x in days)
+    if not intervals:
+        return f"{d}, весь день"
+    iv = ", ".join(f"{format_minutes(s)}–{format_minutes(e)}" for s, e in intervals)
+    return f"{d}: {iv}"
+
+# --- Rule dialog ---
+class RuleDialog(QDialog):
+    """Визуальный редактор расписания для одного пользователя."""
+
+    def __init__(self, username, rule, parent=None):
+        super().__init__(parent)
+        self.username = username
+        self.setWindowTitle(f"Расписание для {username}")
+        self.setMinimumWidth(560)
+
+        layout = QVBoxLayout()
+
+        # --- Дни ---
+        days_box = QGroupBox("Дни")
+        days_layout = QVBoxLayout()
+
+        self.rb_all = QRadioButton("Все дни")
+        self.rb_week = QRadioButton("Будни (Пн–Пт)")
+        self.rb_custom = QRadioButton("Выбрать:")
+        self.day_group = QButtonGroup(self)
+        self.day_group.addButton(self.rb_all, 0)
+        self.day_group.addButton(self.rb_week, 1)
+        self.day_group.addButton(self.rb_custom, 2)
+
+        rb_layout = QHBoxLayout()
+        rb_layout.addWidget(self.rb_all)
+        rb_layout.addWidget(self.rb_week)
+        rb_layout.addWidget(self.rb_custom)
+        rb_layout.addStretch()
+        days_layout.addLayout(rb_layout)
+
+        cb_layout = QHBoxLayout()
+        self.day_checks = []
+        for i, label in enumerate(DAY_LABELS):
+            cb = QCheckBox(label)
+            self.day_checks.append(cb)
+            cb_layout.addWidget(cb)
+        cb_layout.addStretch()
+        days_layout.addLayout(cb_layout)
+
+        days_box.setLayout(days_layout)
+        layout.addWidget(days_box)
+
+        # --- Интервалы ---
+        iv_box = QGroupBox("Разрешённое время")
+        iv_layout = QVBoxLayout()
+
+        self.iv_container = QWidget()
+        self.iv_rows_layout = QVBoxLayout()
+        self.iv_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.iv_rows_layout.setSpacing(4)
+        self.iv_container.setLayout(self.iv_rows_layout)
+
+        self.iv_scroll = QScrollArea()
+        self.iv_scroll.setWidgetResizable(True)
+        self.iv_scroll.setWidget(self.iv_container)
+        self.iv_scroll.setMinimumHeight(120)
+        iv_layout.addWidget(self.iv_scroll)
+
+        self.btn_add_iv = QPushButton("+ Добавить интервал")
+        self.btn_add_iv.clicked.connect(lambda: self._add_interval_row())
+        iv_layout.addWidget(self.btn_add_iv)
+
+        iv_box.setLayout(iv_layout)
+        layout.addWidget(iv_box)
+
+        # --- Лимиты ---
+        limits_box = QGroupBox("Лимиты")
+        form = QFormLayout()
+
+        self.sp_maxday = QSpinBox()
+        self.sp_maxday.setRange(0, 1440)
+        self.sp_maxday.setSuffix(" мин")
+        self.sp_maxday.setSpecialValueText("без лимита")
+
+        self.sp_maxidle = QSpinBox()
+        self.sp_maxidle.setRange(0, 600)
+        self.sp_maxidle.setSuffix(" мин")
+        self.sp_maxidle.setSpecialValueText("выкл")
+
+        self.sp_warn = QSpinBox()
+        self.sp_warn.setRange(1, 60)
+        self.sp_warn.setSuffix(" мин")
+
+        self.sp_notify = QSpinBox()
+        self.sp_notify.setRange(0, 240)
+        self.sp_notify.setSuffix(" мин")
+        self.sp_notify.setSpecialValueText("выкл")
+
+        form.addRow("Лимит в день:", self.sp_maxday)
+        form.addRow("Простой (idle):", self.sp_maxidle)
+        form.addRow("Предупреждать за:", self.sp_warn)
+        form.addRow("Уведомлять каждые:", self.sp_notify)
+        limits_box.setLayout(form)
+        layout.addWidget(limits_box)
+
+        # --- Кнопки ---
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.accepted.connect(self._on_save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.setLayout(layout)
+
+        # Сигналы
+        self.day_group.buttonClicked.connect(self._update_day_checks)
+        self._update_day_checks()
+
+        # Заполнение из rule
+        self._load_rule(rule)
+
+    # --- Заполнение ---
+    def _load_rule(self, rule):
+        if not rule:
+            # Нет правила — значения по умолчанию
+            self.rb_all.setChecked(True)
+            self.sp_maxday.setValue(0)
+            self.sp_maxidle.setValue(0)
+            self.sp_warn.setValue(5)
+            self.sp_notify.setValue(0)
+            self._add_interval_row(480, 1200)  # 08:00–20:00
+            self._update_day_checks()
+            return
+
+        days = rule.get("days")
+        if days == "Al":
+            self.rb_all.setChecked(True)
+        elif days == "Wk":
+            self.rb_week.setChecked(True)
+        else:
+            self.rb_custom.setChecked(True)
+            for d in days or []:
+                if d in DAYS:
+                    self.day_checks[DAYS.index(d)].setChecked(True)
+
+        intervals = rule.get("intervals") or []
+        if not intervals:
+            # весь день — оставляем пустую таблицу; трактуем как «без интервалов»
+            pass
+        else:
+            for s, e in intervals:
+                self._add_interval_row(s, e)
+
+        self.sp_maxday.setValue(int(rule.get("maxday", 0)))
+        self.sp_maxidle.setValue(int(rule.get("maxidle", 0)))
+        self.sp_warn.setValue(max(1, int(rule.get("warn", 5))))
+        self.sp_notify.setValue(int(rule.get("notify", 0)))
+        self._update_day_checks()
+
+    def _update_day_checks(self):
+        custom = self.rb_custom.isChecked()
+        for cb in self.day_checks:
+            cb.setEnabled(custom)
+
+    # --- Интервалы ---
+    def _add_interval_row(self, start_min=480, end_min=1200):
+        row = QWidget()
+        h = QHBoxLayout()
+        h.setContentsMargins(0, 0, 0, 0)
+
+        lbl_from = QLabel("с")
+        te_from = QTimeEdit()
+        te_from.setDisplayFormat("HH:mm")
+        te_from.setTime(minutes_to_qtime(start_min))
+
+        lbl_to = QLabel("до")
+        te_to = QTimeEdit()
+        te_to.setDisplayFormat("HH:mm")
+        te_to.setTime(minutes_to_qtime(end_min))
+
+        btn_del = QPushButton("✕")
+        btn_del.setFixedWidth(28)
+        btn_del.setToolTip("Удалить интервал")
+
+        h.addWidget(lbl_from)
+        h.addWidget(te_from)
+        h.addWidget(lbl_to)
+        h.addWidget(te_to)
+        h.addStretch()
+        h.addWidget(btn_del)
+        row.setLayout(h)
+
+        # Сохраняем ссылки на виджеты в самом row для последующего чтения
+        row._te_from = te_from
+        row._te_to = te_to
+        row._btn_del = btn_del
+
+        btn_del.clicked.connect(lambda: self._remove_interval_row(row))
+
+        self.iv_rows_layout.addWidget(row)
+
+    def _remove_interval_row(self, row):
+        self.iv_rows_layout.removeWidget(row)
+        row.deleteLater()
+
+    def _collect_intervals(self):
+        """Return (intervals, error). intervals — list of (start_min, end_min)."""
+        intervals = []
+        for i in range(self.iv_rows_layout.count()):
+            w = self.iv_rows_layout.itemAt(i).widget()
+            if w is None:
+                continue
+            s = qtime_to_minutes(w._te_from.time())
+            e = qtime_to_minutes(w._te_to.time())
+            if e <= s:
+                return None, (f"Интервал {i + 1}: время окончания "
+                              f"должно быть позже времени начала.")
+            intervals.append((s, e))
+        return intervals, None
+
+    def _collect_days(self):
+        """Return days spec: 'Al', 'Wk', or list of day codes."""
+        if self.rb_all.isChecked():
+            return "Al"
+        if self.rb_week.isChecked():
+            return "Wk"
+        days = [DAYS[i] for i, cb in enumerate(self.day_checks) if cb.isChecked()]
+        return days
+
+    def _on_save(self):
+        days = self._collect_days()
+        if isinstance(days, list) and not days:
+            QMessageBox.warning(self, "Ошибка",
+                                "Выберите хотя бы один день недели.")
+            return
+
+        intervals, err = self._collect_intervals()
+        if err:
+            QMessageBox.warning(self, "Ошибка", err)
+            return
+
+        req = {
+            "cmd": "set_rule",
+            "user": self.username,
+            "days": days,
+            "intervals": [[s, e] for s, e in intervals],
+            "maxidle": self.sp_maxidle.value(),
+            "maxday": self.sp_maxday.value(),
+            "warn": self.sp_warn.value(),
+            "notify": self.sp_notify.value(),
+        }
         try:
-            n = int(val)
-        except ValueError:
-            return f"{name} must be an integer"
-        if n < 0:
-            return f"{name} must be >= 0"
-    if int(warn) < 1:
-        return "WARN must be >= 1"
-    return None
-
-def read_rules():
-    """Read /etc/tkpr/tkpr.conf. Return list of (times, users, maxidle, maxday, warn, notify)."""
-    rules = []
-    try:
-        with open(CONF) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                parts = line.split(":")
-                if len(parts) < 6:
-                    continue
-                rules.append(tuple(parts[:6]))
-    except FileNotFoundError:
-        pass
-    return rules
-
-def write_rules(rules, header):
-    """Write rules to /etc/tkpr/tkpr.conf atomically."""
-    text = header.rstrip() + "\n\n"
-    for r in rules:
-        text += ":".join(str(x) for x in r) + "\n"
-    tmp = CONF + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(text)
-    os.replace(tmp, CONF)
+            resp = send(req)
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка", f"Не удалось связаться с демоном:\n{e}")
+            return
+        if not resp.get("ok"):
+            QMessageBox.critical(self, "Ошибка",
+                                 resp.get("error", "Неизвестная ошибка"))
+            return
+        self.accept()
 
 # --- Users tab ---
 class UsersTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._users = []  # список dict из команды users
+        self._current_rule = None
+
         layout = QVBoxLayout()
-        self.list = QListWidget()
-        layout.addWidget(QLabel("Users:"))
-        layout.addWidget(self.list)
 
-        hbox = QHBoxLayout()
-        self.btn_add = QPushButton("+30 min")
-        self.btn_add.clicked.connect(lambda: self.change_extra(30))
-        self.btn_sub = QPushButton("-10 min")
-        self.btn_sub.clicked.connect(lambda: self.change_extra(-10))
-        self.btn_refresh = QPushButton("Refresh")
+        # --- Выбор пользователя ---
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Пользователь:"))
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(280)
+        self.combo.currentIndexChanged.connect(self._on_user_changed)
+        top.addWidget(self.combo, 1)
+        self.btn_refresh = QPushButton("Обновить")
         self.btn_refresh.clicked.connect(self.refresh)
-        hbox.addWidget(self.btn_add)
-        hbox.addWidget(self.btn_sub)
-        hbox.addWidget(self.btn_refresh)
-        layout.addLayout(hbox)
+        top.addWidget(self.btn_refresh)
+        layout.addLayout(top)
 
+        # --- Карточка ---
+        card = QFrame()
+        card.setFrameShape(QFrame.StyledPanel)
+        card_layout = QVBoxLayout()
+
+        self.lbl_usage = QLabel("—")
+        self.lbl_quota = QLabel("—")
+        self.lbl_extra = QLabel("—")
+        self.lbl_remain = QLabel("—")
+        self.lbl_schedule = QLabel("—")
+        self.lbl_schedule.setWordWrap(True)
+
+        card_layout.addWidget(self.lbl_usage)
+        card_layout.addWidget(self.lbl_quota)
+        card_layout.addWidget(self.lbl_extra)
+        card_layout.addWidget(self.lbl_remain)
+        card_layout.addWidget(self.lbl_schedule)
+
+        card.setLayout(card_layout)
+        layout.addWidget(card)
+
+        # --- Кнопки бонуса ---
+        bonus = QHBoxLayout()
+        bonus.addWidget(QLabel("Бонус:"))
+        for mins in (15, 30, 60):
+            b = QPushButton(f"+{mins} мин")
+            b.clicked.connect(lambda _=False, m=mins: self.change_extra(m))
+            bonus.addWidget(b)
+        b = QPushButton("−10 мин")
+        b.clicked.connect(lambda: self.change_extra(-10))
+        bonus.addWidget(b)
+        bonus.addStretch()
+        layout.addLayout(bonus)
+
+        # --- Кнопка редактирования расписания ---
+        self.btn_edit = QPushButton("Редактировать расписание…")
+        self.btn_edit.clicked.connect(self.edit_schedule)
+        layout.addWidget(self.btn_edit)
+
+        # --- Статус ---
         self.status = QLabel("")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+
+        layout.addStretch()
         self.setLayout(layout)
         self.refresh()
 
+    # --- Обновление списка ---
     def refresh(self):
         try:
-            data = send({"cmd": "list"})
+            resp = send({"cmd": "users"})
         except Exception as e:
-            self.status.setText(f"Error: {e}")
+            self.status.setText(f"Ошибка связи с демоном: {e}")
             return
-        if not data.get("ok"):
-            self.status.setText(f"Error: {data.get('error', 'unknown')}")
+        if not resp.get("ok"):
+            self.status.setText(f"Ошибка: {resp.get('error', 'unknown')}")
             return
-        self.list.clear()
-        for u in data.get("users", []):
-            quota = u["maxday"] + u["extra"] if u["maxday"] > 0 else None
-            if quota is not None:
-                remain = max(0, quota - u["usage"])
-                text = (f"{u['user']}: {remain} min left "
-                        f"(used {u['usage']}, extra {u['extra']}, "
-                        f"limit {u['maxday']})")
-            else:
-                text = f"{u['user']}: no daily limit (used {u['usage']})"
-            self.list.addItem(text)
-        self.status.setText("")
 
-    def change_extra(self, mins):
-        item = self.list.currentItem()
-        if not item:
-            self.status.setText("Select a user first.")
+        self._users = resp.get("users", [])
+        current = self.combo.currentData()
+
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        for u in self._users:
+            display = u.get("display") or u["user"]
+            label = f"{display} ({u['user']})"
+            if u.get("has_rule"):
+                if u.get("is_wildcard"):
+                    label += "  [общее правило]"
+                else:
+                    label += "  [личное правило]"
+            self.combo.addItem(label, u["user"])
+        # восстановить выбор
+        if current is not None:
+            idx = self.combo.findData(current)
+            if idx >= 0:
+                self.combo.setCurrentIndex(idx)
+        self.combo.blockSignals(False)
+
+        self._on_user_changed()
+        self.status.setText(f"Пользователей: {len(self._users)}")
+
+    # --- Выбор пользователя ---
+    def _on_user_changed(self):
+        user = self.combo.currentData()
+        if not user:
+            self._clear_card()
             return
-        user = item.text().split(":")[0].strip()
+
+        # Данные из list (usage/extra) + правило из get_rule
+        try:
+            lst = send({"cmd": "list"})
+            gr = send({"cmd": "get_rule", "user": user})
+        except Exception as e:
+            self.status.setText(f"Ошибка связи с демоном: {e}")
+            return
+
+        entry = None
+        if lst.get("ok"):
+            for u in lst.get("users", []):
+                if u["user"] == user:
+                    entry = u
+                    break
+
+        if entry is None:
+            # Пользователь есть в системе, но правила нет
+            self.lbl_usage.setText("Использовано сегодня: —")
+            self.lbl_quota.setText("Дневной лимит: —")
+            self.lbl_extra.setText("Бонус: —")
+            self.lbl_remain.setText("Осталось: —")
+            self.lbl_schedule.setText("Расписание: не задано")
+            self._current_rule = None
+            self.btn_edit.setEnabled(True)
+            return
+
+        usage = int(entry.get("usage", 0))
+        extra = int(entry.get("extra", 0))
+        maxday = int(entry.get("maxday", 0))
+        quota = (maxday + extra) if maxday > 0 else None
+        remain = max(0, quota - usage) if quota is not None else None
+
+        self.lbl_usage.setText(f"Использовано сегодня: {usage} мин")
+        self.lbl_quota.setText(
+            f"Дневной лимит: {maxday} мин" if maxday > 0 else "Дневной лимит: без лимита")
+        self.lbl_extra.setText(f"Бонус: {extra} мин")
+        self.lbl_remain.setText(
+            f"Осталось: {remain} мин" if remain is not None else "Осталось: —")
+
+        rule = gr.get("rule") if gr.get("ok") else None
+        self._current_rule = rule
+        if rule:
+            sched = format_times_for_display(
+                rule.get("days"), rule.get("intervals") or [])
+            src = "общее правило" if rule.get("is_wildcard") else "личное правило"
+            self.lbl_schedule.setText(f"Расписание ({src}): {sched}")
+        else:
+            self.lbl_schedule.setText("Расписание: не задано")
+        self.btn_edit.setEnabled(True)
+
+    def _clear_card(self):
+        self.lbl_usage.setText("—")
+        self.lbl_quota.setText("—")
+        self.lbl_extra.setText("—")
+        self.lbl_remain.setText("—")
+        self.lbl_schedule.setText("—")
+        self._current_rule = None
+
+    # --- Бонус ---
+    def change_extra(self, mins):
+        user = self.combo.currentData()
+        if not user:
+            self.status.setText("Выберите пользователя.")
+            return
         try:
             resp = send({"cmd": "add_extra", "user": user, "minutes": mins})
         except Exception as e:
-            self.status.setText(f"Error: {e}")
+            self.status.setText(f"Ошибка связи с демоном: {e}")
             return
         if not resp.get("ok"):
-            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
+            self.status.setText(f"Ошибка: {resp.get('error', 'unknown')}")
             return
-        self.refresh()
+        self._on_user_changed()
+        self.status.setText(f"Бонус обновлён: extra={resp.get('extra')}")
 
-# --- Rules tab ---
-HEADER = """# tkpr configuration
-# Format: TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY
-#
-#   TIMES   - days and optional intervals. Time is HHMM (no colon).
-#             Al = all days, Wk = weekdays (Mon-Fri).
-#             Examples:
-#               Al
-#               Wk 0800-0930,1400-1600
-#               Sa,Su 1000-1200
-#   USERS   - comma-separated usernames. "*" = all users.
-#   MAXIDLE - idle timeout in minutes before logout. 0 = disabled.
-#   MAXDAY  - daily limit in minutes. 0 = no limit.
-#   WARN    - minutes before termination to show a warning. Minimum 1.
-#   NOTIFY  - periodic notification interval in minutes. 0 = disabled."""
-
-COLS = ["TIMES", "USERS", "MAXIDLE", "MAXDAY", "WARN", "NOTIFY"]
-
-class RulesTab(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout()
-
-        self.table = QTableWidget(0, len(COLS))
-        self.table.setHorizontalHeaderLabels(COLS)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        layout.addWidget(self.table)
-
-        hbox = QHBoxLayout()
-        self.btn_add = QPushButton("Add rule")
-        self.btn_add.clicked.connect(self.add_rule)
-        self.btn_del = QPushButton("Delete rule")
-        self.btn_del.clicked.connect(self.delete_rule)
-        self.btn_reload = QPushButton("Reload")
-        self.btn_reload.clicked.connect(self.reload)
-        self.btn_save = QPushButton("Save")
-        self.btn_save.clicked.connect(self.save)
-        hbox.addWidget(self.btn_add)
-        hbox.addWidget(self.btn_del)
-        hbox.addWidget(self.btn_reload)
-        hbox.addWidget(self.btn_save)
-        layout.addLayout(hbox)
-
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-
-        self.setLayout(layout)
-        self.reload()
-
-    def reload(self):
-        self.table.setRowCount(0)
-        for rule in read_rules():
-            self._append_row(rule)
-        self.status.setText(f"Loaded {self.table.rowCount()} rule(s) from {CONF}")
-
-    def _append_row(self, rule):
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        for col, val in enumerate(rule):
-            self.table.setItem(row, col, QTableWidgetItem(str(val)))
-
-    def add_rule(self):
-        self._append_row(("Al", "", "0", "0", "5", "0"))
-        self.table.selectRow(self.table.rowCount() - 1)
-
-    def delete_rule(self):
-        rows = sorted({i.row() for i in self.table.selectedItems()}, reverse=True)
-        if not rows:
-            self.status.setText("Select a rule first.")
+    # --- Редактирование расписания ---
+    def edit_schedule(self):
+        user = self.combo.currentData()
+        if not user:
+            self.status.setText("Выберите пользователя.")
             return
-        for r in rows:
-            self.table.removeRow(r)
-        self.status.setText("Rule(s) deleted. Press Save to write to disk.")
-
-    def save(self):
-        rules = []
-        for row in range(self.table.rowCount()):
-            vals = []
-            for col in range(len(COLS)):
-                item = self.table.item(row, col)
-                vals.append(item.text().strip() if item else "")
-            times, users, maxidle, maxday, warn, notify = vals
-            err = validate_rule(times, users, maxidle, maxday, warn, notify)
-            if err:
-                self.status.setText(f"Row {row + 1}: {err}")
-                return
-            rules.append((times, users, maxidle, maxday, warn, notify))
+        # Перечитаем правило, чтобы не редактировать устаревшее
         try:
-            write_rules(rules, HEADER)
-        except PermissionError:
-            self.status.setText(
-                f"Permission denied writing {CONF}. "
-                "Make sure you are in the 'parents' group."
-            )
-            return
+            gr = send({"cmd": "get_rule", "user": user})
         except Exception as e:
-            self.status.setText(f"Error: {e}")
+            self.status.setText(f"Ошибка связи с демоном: {e}")
             return
-        self.status.setText(f"Saved {len(rules)} rule(s) to {CONF}")
+        rule = gr.get("rule") if gr.get("ok") else None
+        dlg = RuleDialog(user, rule, self)
+        if dlg.exec_() == QDialog.Accepted:
+            self.refresh()
+            self.status.setText("Расписание сохранено.")
 
 # --- Main window ---
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Tkpr - Parental Control")
-        self.resize(800, 500)
+        self.setWindowTitle("Tkpr — Родительский контроль")
+        self.resize(720, 560)
 
-        tabs = QTabWidget()
+        self.tabs = QTabWidget()
         self.users_tab = UsersTab()
-        self.rules_tab = RulesTab()
-        tabs.addTab(self.users_tab, "Users")
-        tabs.addTab(self.rules_tab, "Rules")
-
-        central = QWidget()
-        layout = QVBoxLayout()
-        layout.addWidget(tabs)
-        central.setLayout(layout)
-        self.setCentralWidget(central)
+        self.tabs.addTab(self.users_tab, "Пользователи")
+        self.setCentralWidget(self.tabs)
 
         self.timer = QTimer()
-        self.timer.timeout.connect(self.users_tab.refresh)
+        self.timer.timeout.connect(self.users_tab._on_user_changed)
         self.timer.start(30000)
 
 if __name__ == "__main__":

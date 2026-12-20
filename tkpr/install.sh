@@ -33,6 +33,9 @@ fi
 mkdir -p /etc/tkpr /var/lib/tkpr /var/log
 touch /var/log/tkprd.log
 
+chown root:parents /etc/tkpr
+chmod 770 /etc/tkpr
+
 # Config
 if [ ! -f /etc/tkpr/tkpr.conf ]; then
     cp tkpr.conf.sample /etc/tkpr/tkpr.conf
@@ -40,6 +43,7 @@ if [ ! -f /etc/tkpr/tkpr.conf ]; then
 else
     echo "Keeping existing /etc/tkpr/tkpr.conf"
 fi
+
 chown root:parents /etc/tkpr/tkpr.conf
 chmod 660 /etc/tkpr/tkpr.conf
 

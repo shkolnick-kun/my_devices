@@ -33,8 +33,14 @@ by the daemon via SO_PEERCRED: only root and members of the
 "parents" group may connect.
 
 The configuration file /etc/tkpr/tkpr.conf is owned by
-root:parents with mode 0660. The parent GUI reads and writes it
-directly. The daemon only reads it. tkprctl never writes it.
+root:parents with mode 0660. The directory /etc/tkpr itself is
+owned by root:parents with mode 0770, so the parent GUI can
+create a temporary file and atomically replace tkpr.conf.
+The daemon only reads the config. tkprctl never writes it.
+
+State is stored in /var/lib/tkpr/state.json and is owned by root
+(mode 0644). Only the daemon writes it; the GUI/CLI read it via
+the socket (the "list" command returns a snapshot).
 
 ---
 
@@ -64,8 +70,8 @@ The script will:
 1. Install dependencies via apt-get.
 2. Create the "parents" group if missing.
 3. Install binaries to /usr/local/bin/.
-4. Create /etc/tkpr/tkpr.conf from the sample (if missing) and
-   set ownership root:parents, mode 0660.
+4. Create /etc/tkpr (root:parents 0770) and /etc/tkpr/tkpr.conf
+   from the sample (if missing, root:parents 0660).
 5. Install and enable the sysvinit service /etc/init.d/tkprd.
 6. Install /etc/xdg/autostart/tkpr-notify.desktop for all users.
 7. Install /usr/share/applications/tkpr-gui.desktop for the menu.
@@ -109,7 +115,8 @@ group is NOT removed.
 
 Path: /etc/tkpr/tkpr.conf
 Owner: root:parents, mode 0660.
-Format: one rule per line, first match wins.
+Format: one rule per line, first match wins (with explicit
+rules taking precedence over the "*" wildcard; see below).
 
     TIMES:USERS:MAXIDLE:MAXDAY:WARN:NOTIFY
 
@@ -144,6 +151,30 @@ without a restart (but a restart applies them immediately).
 Bonus minutes are stored in /var/lib/tkpr/state.json and are
 managed via tkprctl add-extra or the parent GUI. They are NOT
 part of the configuration file.
+
+### 5.1 Rule matching semantics
+
+The daemon looks up a rule for the user as follows:
+
+1. First, all rules where the user is listed explicitly in USERS
+   are considered, in file order.
+2. Only if no explicit rule matches, rules with "*" in USERS are
+   considered, in file order.
+
+For the first candidate rule whose TIMES field parses
+successfully, the daemon decides whether the current moment is
+allowed:
+
+- If the current day is not listed in TIMES, the rule is found
+  but currently forbidden (see section 7.3).
+- If the day is allowed and the current time falls inside one of
+  the intervals, the rule is active.
+- If the day is allowed and the current time is outside all
+  intervals, the rule is found but currently forbidden.
+
+If no rule applies to the user at all (neither explicit nor "*"),
+the user is not restricted: no quota, no idle timeout, no
+termination.
 
 ---
 
@@ -214,6 +245,14 @@ incremented once per minute (USAGE_TICK = 60 seconds).
 Daily counters are reset at midnight. Bonus minutes (extra) are
 also reset at midnight.
 
+State is kept in memory in a single thread-safe StateStore
+(threading.RLock) and flushed to /var/lib/tkpr/state.json
+atomically (tmp + os.replace). Only the daemon writes the state
+file. All socket commands ("list", "add-extra") operate on the
+same in-memory state under the same lock, so there is no
+read-modify-write race between the main loop and the socket
+server.
+
 ### 7.2 Schedule matching
 
 TIMES is a whitelist: only the listed days and intervals are
@@ -224,10 +263,27 @@ subject only to MAXDAY.
 Time is HHMM without a colon (e.g. 0800, 1335), so the colon
 remains a pure field separator in the config file.
 
-If the current time is outside any allowed interval, the daemon
-starts a FORBIDDEN_GRACE timer (60 seconds) and terminates the
-session when it expires. This matches the requirement: the user
-can log in, but cannot use the computer for long.
+Rule lookup (see section 5.1):
+
+- Explicit rules (user listed by name) are tried first, in file
+  order.
+- The "*" wildcard is only used if no explicit rule matches.
+- The first candidate rule that parses is used; the daemon does
+  not fall through to later rules if the candidate is found but
+  currently forbidden.
+
+Consequences:
+
+- If a rule for the user exists (explicit or "*") and the current
+  day/time is outside the allowed intervals, the rule is found
+  but forbidden. The daemon starts a FORBIDDEN_GRACE timer
+  (60 seconds) and terminates the session when it expires. This
+  means the user can log in, but cannot use the computer for long.
+- If no rule applies to the user at all, the user is not
+  restricted: no quota, no idle timeout, no termination. To
+  forbid a user completely, add an explicit rule with a TIMES
+  value that never matches (e.g. an empty interval list) or use
+  MAXDAY=0 with an interval that covers nothing.
 
 ### 7.3 Quota, warnings, and termination
 
@@ -240,15 +296,23 @@ Warnings are sent when:
 
 - quota - usage <= WARN (daily limit approaching)
 - interval_end - now <= WARN (interval ending)
+- idle time >= MAXIDLE (idle warning)
 
 Termination happens when:
 
 - usage >= quota (daily limit exhausted) - immediate
-- now is outside any allowed interval (after FORBIDDEN_GRACE)
+- now is outside any allowed interval (rule found but forbidden)
+  after FORBIDDEN_GRACE (60 seconds)
 - idle time >= MAXIDLE + WARN (after an idle warning)
 
-Termination uses pkill -TERM -u <user>, then pkill -KILL -u <user>
-after 2 seconds.
+Termination is performed in a separate thread so the main loop
+is not blocked by the pkill sleep sequence. The daemon sets a
+"terminating" flag in the state (which also prevents duplicate
+termination threads for the same user), sends a notification,
+runs pkill -TERM -u <user>, waits 2 seconds, then runs
+pkill -KILL -u <user>, and clears the flag. The flag is reset to
+false on daemon startup, so a crash during termination does not
+leave the user permanently in the "terminating" state.
 
 ### 7.4 Notifications
 
@@ -262,6 +326,13 @@ The tkpr-notify agent is installed and started at login, but is
 currently a stub: it does not receive commands from the daemon.
 Periodic notifications and the final warning are delivered by the
 daemon itself.
+
+When add-extra is used, last_notify is reset to 0 so the next
+periodic "Time left" notification is sent on the next tick,
+reflecting the new quota. To avoid a race where the main loop
+overwrites a fresh reset with an old timestamp, the main loop
+uses update_last_notify_if_zero: it only writes last_notify if it
+is still 0.
 
 ### 7.5 Idle detection
 
@@ -286,15 +357,16 @@ State is stored in /var/lib/tkpr/state.json:
           "extra": 30,
           "last_notify": 1734081000.0,
           "last_usage_tick": 1734081060.0,
-          "forbidden_since": 0
+          "forbidden_since": 0,
+          "terminating": false
         }
       }
     }
 
 The file is written atomically (tmp + os.replace) only when
 something changes: once per minute during usage increments, on
-add_extra, on date rollover, and on shutdown. It is not written
-on every tick.
+add_extra (immediately, forced), on date rollover, and on
+shutdown. It is not written on every tick.
 
 ---
 
@@ -308,8 +380,11 @@ privileges.
 - The Unix socket is mode 0660, group "parents". The daemon checks
   SO_PEERCRED on every connection and rejects anyone who is not
   root and not a member of "parents".
-- The config file is root:parents 0660. The child cannot read or
-  write it. The parent GUI reads and writes it directly.
+- The config file is root:parents 0660. The directory /etc/tkpr is
+  root:parents 0770, so members of "parents" can create a
+  temporary file and atomically replace tkpr.conf, while the child
+  (not in "parents") cannot read or write it. The parent GUI reads
+  and writes it directly.
 - The child can kill tkpr-notify, but the daemon still enforces
   limits and terminates the session. The agent is a convenience,
   not a control mechanism.
@@ -327,6 +402,7 @@ possible. Do not give the child root access.
 | /usr/local/bin/tkprctl                 | CLI utility                      |
 | /usr/local/bin/tkpr-notify             | Session agent (stub)             |
 | /usr/local/bin/tkpr-gui                | Parent GUI                       |
+| /etc/tkpr/                             | Config directory (root:parents 0770) |
 | /etc/tkpr/tkpr.conf                    | Configuration (root:parents 0660)|
 | /etc/init.d/tkprd                      | sysvinit service                 |
 | /etc/xdg/autostart/tkpr-notify.desktop | Autostart entry for all users    |
@@ -354,6 +430,17 @@ possible. Do not give the child root access.
   FORBIDDEN_GRACE (60 seconds), not immediately. This gives the
   user a short grace period, but is asymmetric with quota
   exhaustion, which terminates immediately.
+- Bonus minutes added via add-extra are applied to the in-memory
+  state immediately (and flushed to disk), but the main loop may
+  not see the new extra until its next tick (up to 10 seconds).
+  This is a deliberate trade-off; a strict guarantee would require
+  re-reading the user record before every quota check.
+- Rule matching stops at the first candidate rule that parses. If
+  that rule is found but currently forbidden, later rules are not
+  tried. This is intentional (first match wins) but differs from
+  the "first active rule wins" semantics.
+- Empty usernames in USERS (e.g. "child,") are ignored by rule
+  lookup but may appear in "list" output as an empty entry.
 
 ---
 
@@ -373,6 +460,12 @@ Project layout:
     |- LICENSE            # AGPL-3.0 text
 
 All components are written in Python 3 and use PyQt5 for the GUI.
+
+The daemon uses a thread-safe StateStore (threading.RLock) with
+one writer per field, a separate thread for session termination,
+and a socket server that operates on the same in-memory state
+under the same lock. There is no read-modify-write race between
+the main loop and the socket server.
 
 ---
 

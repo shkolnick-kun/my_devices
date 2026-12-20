@@ -70,37 +70,134 @@ def load_conf():
         pass
     return rules
 
-# --- State (mutable, written by the daemon) ---
-def load_state():
-    try:
-        with open(STATE_FILE) as f:
-            data = json.load(f)
-    except Exception:
-        data = {}
-    today = datetime.date.today().isoformat()
-    if data.get("date") != today:
-        data = {"date": today, "users": {}}
-        save_state(data)
-    data.setdefault("users", {})
-    if "usage" in data:
-        for u, v in data.pop("usage", {}).items():
-            data["users"].setdefault(u, {})["usage"] = v
-    return data
+# --- State store (thread-safe) ---
+# Единый объект состояния с мьютексом.
+# Правило: одно поле — один писатель.
+#   usage, last_usage_tick, last_notify, forbidden_since — пишет main_loop
+#   extra — пишет только add_extra()
+#   terminating — пишет только claim_terminate() / _do_terminate()
+class StateStore:
+    def __init__(self, path):
+        self._path = path
+        self._lock = threading.RLock()
+        self._state = {"date": datetime.date.today().isoformat(), "users": {}}
+        self._dirty = False
 
-def save_state(s):
-    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(s, f)
-    os.replace(tmp, STATE_FILE)
+    # --- internal (call under lock) ---
+    def _load_locked(self):
+        try:
+            with open(self._path) as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        today = datetime.date.today().isoformat()
+        if data.get("date") != today:
+            data = {"date": today, "users": {}}
+        data.setdefault("users", {})
+        if "usage" in data:
+            for u, v in data.pop("usage", {}).items():
+                data["users"].setdefault(u, {})["usage"] = v
+        # Сброс terminating при загрузке: поток _do_terminate
+        # мог не успеть завершиться при прошлом завершении демона.
+        for u in data["users"].values():
+            u["terminating"] = False
+        return data
 
-def user_state(state, user):
-    u = state["users"].setdefault(user, {})
-    u.setdefault("usage", 0)
-    u.setdefault("extra", 0)
-    u.setdefault("last_notify", 0)
-    u.setdefault("last_usage_tick", 0)
-    return u
+    def _save_locked(self):
+        os.makedirs(os.path.dirname(self._path), exist_ok=True)
+        tmp = self._path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self._state, f)
+        os.replace(tmp, self._path)
+        self._dirty = False
+
+    def _user_locked(self, username):
+        u = self._state["users"].setdefault(username, {})
+        u.setdefault("usage", 0)
+        u.setdefault("extra", 0)
+        u.setdefault("last_notify", 0)
+        # Инициализируем текущим временем, чтобы первый инкремент usage
+        # не был мгновенным (в т.ч. после смены дня).
+        u.setdefault("last_usage_tick", time.time())
+        u.setdefault("forbidden_since", 0)
+        u.setdefault("terminating", False)
+        return u
+
+    # --- public ---
+    def load(self):
+        with self._lock:
+            self._state = self._load_locked()
+            return self
+
+    def flush(self, force=False):
+        with self._lock:
+            if self._dirty or force:
+                self._save_locked()
+
+    def reset_day(self, today):
+        with self._lock:
+            if self._state.get("date") != today:
+                self._state = {"date": today, "users": {}}
+                self._dirty = True
+                return True
+            return False
+
+    def get_user(self, username):
+        """Возвращает копию полей пользователя (для чтения в main_loop)."""
+        with self._lock:
+            u = self._user_locked(username)
+            return dict(u)
+
+    def update(self, username, **fields):
+        """Атомарно обновляет указанные поля пользователя."""
+        with self._lock:
+            u = self._user_locked(username)
+            changed = False
+            for k, v in fields.items():
+                if u.get(k) != v:
+                    u[k] = v
+                    changed = True
+            if changed:
+                self._dirty = True
+
+    def update_last_notify_if_zero(self, username, value):
+        """Пишет last_notify, только если он ещё 0 (не сброшен add_extra)."""
+        with self._lock:
+            u = self._user_locked(username)
+            if u["last_notify"] == 0:
+                u["last_notify"] = value
+                self._dirty = True
+                return True
+            return False
+
+    def add_extra(self, username, minutes):
+        """Атомарно меняет extra. Возвращает новое значение."""
+        with self._lock:
+            u = self._user_locked(username)
+            u["extra"] = max(0, u["extra"] + minutes)
+            # Сбрасываем last_notify, чтобы штатное уведомление
+            # «Time left» ушло на ближайшем тике.
+            u["last_notify"] = 0
+            self._dirty = True
+            return u["extra"]
+
+    def claim_terminate(self, username):
+        """True, если этот вызов поставил флаг terminating.
+
+        Повторные запросы, пока флаг стоит, возвращают False.
+        """
+        with self._lock:
+            u = self._user_locked(username)
+            if u["terminating"]:
+                return False
+            u["terminating"] = True
+            self._dirty = True
+            return True
+
+    def snapshot(self):
+        """Глубокая копия состояния для list в сокет-сервере."""
+        with self._lock:
+            return json.loads(json.dumps(self._state))
 
 # --- utmp ---
 def get_logged_in_users():
@@ -218,17 +315,30 @@ def match_intervals(intervals, now):
             nxt = s
     return current, nxt
 
-def find_rule(username, now):
-    for r in load_conf():
-        if username in r["users"] or "*" in r["users"]:
-            intervals = parse_times(r["times"], now)
-            if intervals is None:
-                continue
-            if intervals:
-                cur, nxt = match_intervals(intervals, now)
-                if cur is not None or nxt is not None:
-                    return r, cur, nxt
-    return None, None, None
+def find_rule(rules, username, now):
+    """Return (rule, interval, next_start, found).
+
+    found=False  -> для пользователя нет правила (ни явного, ни '*').
+    found=True   -> правило есть; interval=None означает 'сейчас запрещено'.
+    Приоритет: явное правило важнее '*', независимо от порядка строк.
+    """
+    explicit_idx = [i for i, r in enumerate(rules) if username in r["users"]]
+    wildcard_idx = [i for i, r in enumerate(rules)
+                    if "*" in r["users"] and i not in explicit_idx]
+    for i in explicit_idx + wildcard_idx:
+        r = rules[i]
+        intervals = parse_times(r["times"], now)
+        if intervals is None:
+            continue
+        if not intervals:
+            # день не разрешён -> правило есть, но сейчас запрещено
+            return r, None, None, True
+        cur, nxt = match_intervals(intervals, now)
+        if cur is not None:
+            return r, cur, nxt, True
+        # день разрешён, но время вне интервала -> запрещено
+        return r, None, nxt, True
+    return None, None, None, False
 
 # --- Notifications / termination ---
 def send_notify(username, title, msg):
@@ -267,23 +377,37 @@ def send_notify(username, title, msg):
         log(f"send_notify: exception for {username}: {e!r}")
         return False
 
-def terminate_session(username):
-    log(f"TERMINATING {username}")
-    send_notify(username, "Time is up", "The session will be terminated.")
-    time.sleep(1)
+# Завершение сессии вынесено в отдельный поток.
+def _do_terminate(store, username):
     try:
-        subprocess.run(["pkill", "-TERM", "-u", username], timeout=10)
+        log(f"TERMINATING {username}")
+        send_notify(username, "Time is up", "The session will be terminated.")
+        time.sleep(1)
+        try:
+            r = subprocess.run(["pkill", "-TERM", "-u", username], timeout=10)
+            if r.returncode not in (0, 1):
+                log(f"_do_terminate: TERM {username} rc={r.returncode}")
+        except Exception as e:
+            log(f"_do_terminate: TERM {username}: {e!r}")
         time.sleep(2)
-        subprocess.run(["pkill", "-KILL", "-u", username], timeout=10)
-    except Exception as e:
-        log(f"terminate_session: {e!r}")
+        try:
+            r = subprocess.run(["pkill", "-KILL", "-u", username], timeout=10)
+            if r.returncode not in (0, 1):
+                log(f"_do_terminate: KILL {username} rc={r.returncode}")
+        except Exception as e:
+            log(f"_do_terminate: KILL {username}: {e!r}")
+    finally:
+        store.update(username, terminating=False)
+
+def request_terminate(store, username):
+    """Ставит флаг terminating и запускает поток. Повторные запросы игнорируются."""
+    if not store.claim_terminate(username):
+        return False
+    threading.Thread(target=_do_terminate, args=(store, username), daemon=True).start()
+    return True
 
 # --- Main loop ---
-def main_loop(state_ref):
-    state = load_state()
-    state_ref[0] = state
-    state_dirty = False
-
+def main_loop(store):
     warned_quota = set()
     warned_interval = {}
     warned_idle = set()
@@ -292,106 +416,126 @@ def main_loop(state_ref):
     while True:
         now = datetime.datetime.now()
         today = now.date().isoformat()
-        if state.get("date") != today:
-            state = {"date": today, "users": {}}
-            state_ref[0] = state
+
+        # Смена дня — через store.
+        if store.reset_day(today):
             warned_quota.clear()
             warned_interval.clear()
             warned_idle.clear()
-            save_state(state)
-            state_dirty = False
 
         logged = get_logged_in_users()
+
+        # При новом логине — сброс last_usage_tick, чтобы первый
+        # инкремент usage не был мгновенным.
         for user in logged - prev_logged:
             warned_quota.discard(user)
             warned_interval.pop(user, None)
             warned_idle.discard(user)
-            user_state(state, user)["last_notify"] = 0
-            state_dirty = True
+            store.update(user,
+                         last_notify=0,
+                         last_usage_tick=time.time(),
+                         forbidden_since=0)
         warned_quota &= logged
         warned_idle &= logged
         prev_logged = logged
 
+        # Конфиг читается один раз на тик.
         rules = load_conf()
-        for r in rules:
-            for user in r["users"]:
-                if user == "*" or user not in logged:
-                    continue
-                us = user_state(state, user)
-                usage = us["usage"]
-                extra = us["extra"]
-                warn = r["warn"]
-                quota = (r["maxday"] + extra) if r["maxday"] > 0 else None
 
-                if time.time() - us["last_usage_tick"] >= USAGE_TICK:
-                    us["usage"] = usage + 1
-                    us["last_usage_tick"] = time.time()
-                    usage = us["usage"]
-                    state_dirty = True
+        # Один проход по залогиненным пользователям; правило ищем через
+        # find_rule (явное важнее '*'). Двойной обработки нет.
+        for user in logged:
+            # Снимок полей пользователя.
+            us = store.get_user(user)
+            if us.get("terminating"):
+                # Пока идёт завершение — пропускаем пользователя.
+                continue
 
-                rule, interval, next_start = find_rule(user, now)
-
-                if r["maxidle"] > 0:
-                    idle = get_idle_minutes(user)
-                    if idle is not None and idle >= r["maxidle"]:
-                        if user not in warned_idle:
-                            send_notify(user, "Idle",
-                                        f"Session will end in {warn} min.")
-                            warned_idle.add(user)
-                        if idle >= r["maxidle"] + (warn / 60.0):
-                            terminate_session(user)
-                            warned_idle.discard(user)
-                            continue
-                    else:
-                        warned_idle.discard(user)
-
-                if interval is None:
-                    if not us.get("forbidden_since"):
-                        us["forbidden_since"] = time.time()
-                        state_dirty = True
-                    elif time.time() - us["forbidden_since"] >= FORBIDDEN_GRACE:
-                        terminate_session(user)
-                        us["forbidden_since"] = 0
-                        warned_quota.discard(user)
-                        state_dirty = True
-                    continue
+            rule, interval, next_start, found = find_rule(rules, user, now)
+            if not found:
+                # Правила для пользователя нет -> не ограничен.
                 if us.get("forbidden_since"):
-                    us["forbidden_since"] = 0
-                    state_dirty = True
+                    store.update(user, forbidden_since=0)
+                continue
 
-                if quota is not None and usage >= quota:
-                    terminate_session(user)
+            r = rule
+            usage = us["usage"]
+            extra = us["extra"]
+            warn = r["warn"]
+            quota = (r["maxday"] + extra) if r["maxday"] > 0 else None
+
+            # Инкремент usage.
+            if time.time() - us["last_usage_tick"] >= USAGE_TICK:
+                usage += 1
+                store.update(user,
+                             usage=usage,
+                             last_usage_tick=time.time())
+
+            # --- idle ---
+            if r["maxidle"] > 0:
+                idle = get_idle_minutes(user)
+                if idle is not None and idle >= r["maxidle"]:
+                    if user not in warned_idle:
+                        send_notify(user, "Idle",
+                                    f"Session will end in {warn} min.")
+                        warned_idle.add(user)
+                    if idle >= r["maxidle"] + warn:
+                        request_terminate(store, user)
+                        warned_idle.discard(user)
+                        continue
+                else:
+                    warned_idle.discard(user)
+
+            # --- forbidden time ---
+            if interval is None:
+                # Перечитываем forbidden_since: мог быть обновлён выше.
+                us2 = store.get_user(user)
+                fs = us2.get("forbidden_since") or 0
+                if not fs:
+                    store.update(user, forbidden_since=time.time())
+                elif time.time() - fs >= FORBIDDEN_GRACE:
+                    request_terminate(store, user)
+                    store.update(user, forbidden_since=0)
                     warned_quota.discard(user)
-                    continue
+                continue
+            if us.get("forbidden_since"):
+                store.update(user, forbidden_since=0)
 
-                t = now.hour * 60 + now.minute
-                interval_end = interval[1]
-                if interval_end - t <= warn and interval_end >= t:
-                    if warned_interval.get(user) != interval_end:
-                        remain = interval_end - t
-                        send_notify(user, "Time is up",
-                                    f"Allowed interval ends in {remain} min.")
-                        warned_interval[user] = interval_end
+            # --- daily quota ---
+            if quota is not None and usage >= quota:
+                request_terminate(store, user)
+                warned_quota.discard(user)
+                continue
 
-                if quota is not None and quota - usage <= warn and usage < quota:
-                    if user not in warned_quota:
-                        send_notify(user, "Time left",
-                                    f"{quota - usage} min until daily limit.")
-                        warned_quota.add(user)
-                elif quota is not None and quota - usage > warn:
-                    warned_quota.discard(user)
+            # --- interval end warning ---
+            t = now.hour * 60 + now.minute
+            interval_end = interval[1]
+            if interval_end - t <= warn and interval_end >= t:
+                if warned_interval.get(user) != interval_end:
+                    remain = interval_end - t
+                    send_notify(user, "Time is up",
+                                f"Allowed interval ends in {remain} min.")
+                    warned_interval[user] = interval_end
 
-                if r["notify"] > 0 and quota is not None:
-                    if time.time() - us["last_notify"] >= r["notify"] * 60:
-                        send_notify(user, "Time left",
-                                    f"{max(0, quota - usage)} min.")
-                        us["last_notify"] = time.time()
-                        state_dirty = True
+            # --- quota warning ---
+            if quota is not None and quota - usage <= warn and usage < quota:
+                if user not in warned_quota:
+                    send_notify(user, "Time left",
+                                f"{quota - usage} min until daily limit.")
+                    warned_quota.add(user)
+            elif quota is not None and quota - usage > warn:
+                warned_quota.discard(user)
 
-        if state_dirty:
-            save_state(state)
-            state_dirty = False
+            # --- periodic notify ---
+            if r["notify"] > 0 and quota is not None:
+                if time.time() - us["last_notify"] >= r["notify"] * 60:
+                    send_notify(user, "Time left",
+                                f"{max(0, quota - usage)} min.")
+                    # Не перезаписываем last_notify, если add_extra его сбросил
+                    # между нашим снимком и записью.
+                    store.update_last_notify_if_zero(user, time.time())
 
+        store.flush()
         time.sleep(TICK)
 
 # --- Socket server ---
@@ -401,12 +545,26 @@ def peer_uid(conn):
     pid, uid, gid = struct.unpack("3i", creds)
     return uid
 
+# Кэш gid группы parents: вычисляем один раз при первом обращении.
+_PARENTS_GID = None
+_PARENTS_GID_DONE = False
+
+def _get_parents_gid():
+    global _PARENTS_GID, _PARENTS_GID_DONE
+    if not _PARENTS_GID_DONE:
+        try:
+            _PARENTS_GID = grp.getgrnam("parents").gr_gid
+        except KeyError:
+            _PARENTS_GID = None
+            log("is_authorized: group 'parents' not found")
+        _PARENTS_GID_DONE = True
+    return _PARENTS_GID
+
 def is_authorized(uid):
     if uid == 0:
         return True
-    try:
-        parents_gid = grp.getgrnam("parents").gr_gid
-    except KeyError:
+    parents_gid = _get_parents_gid()
+    if parents_gid is None:
         return False
     try:
         user = pwd.getpwuid(uid)
@@ -414,7 +572,7 @@ def is_authorized(uid):
         return False
     return parents_gid in os.getgrouplist(user.pw_name, user.pw_gid)
 
-def socket_server(state_ref):
+def socket_server(store):
     try:
         os.unlink(SOCK)
     except FileNotFoundError:
@@ -422,10 +580,12 @@ def socket_server(state_ref):
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(SOCK)
     os.chmod(SOCK, 0o660)
-    try:
-        os.chown(SOCK, 0, grp.getgrnam("parents").gr_gid)
-    except KeyError:
-        pass
+    parents_gid = _get_parents_gid()
+    if parents_gid is not None:
+        try:
+            os.chown(SOCK, 0, parents_gid)
+        except Exception as e:
+            log(f"socket_server: chown failed: {e!r}")
     srv.listen(5)
 
     while True:
@@ -447,7 +607,8 @@ def socket_server(state_ref):
             resp = {"ok": False}
 
             if cmd == "list":
-                state = load_state()
+                # Снимок под локом.
+                snap = store.snapshot()
                 rules = load_conf()
                 users = []
                 seen = set()
@@ -456,11 +617,11 @@ def socket_server(state_ref):
                         if u == "*" or u in seen:
                             continue
                         seen.add(u)
-                        us = user_state(state, u)
+                        us = snap["users"].get(u, {})
                         users.append({
                             "user": u,
-                            "usage": us["usage"],
-                            "extra": us["extra"],
+                            "usage": us.get("usage", 0),
+                            "extra": us.get("extra", 0),
                             "maxday": r["maxday"],
                             "warn": r["warn"],
                             "notify": r["notify"],
@@ -471,14 +632,12 @@ def socket_server(state_ref):
             elif cmd == "add_extra":
                 user = req["user"]
                 mins = int(req["minutes"])
-                state = load_state()
-                us = user_state(state, user)
-                us["extra"] = max(0, us["extra"] + mins)
-                save_state(state)
-                if state_ref[0] is not None:
-                    us2 = user_state(state_ref[0], user)
-                    us2["extra"] = us["extra"]
-                resp = {"ok": True, "extra": us["extra"]}
+                # Атомарное изменение extra + сброс last_notify.
+                new_extra = store.add_extra(user, mins)
+                # Сразу сбрасываем на диск, чтобы бонус не потерялся
+                # при падении демона до следующего тика.
+                store.flush(force=True)
+                resp = {"ok": True, "extra": new_extra}
 
             elif cmd == "set_notify":
                 resp = {"ok": False,
@@ -501,26 +660,24 @@ if __name__ == "__main__":
     os.makedirs("/var/lib/tkpr", exist_ok=True)
     log("tkprd started")
 
-    state_ref = [None]
+    store = StateStore(STATE_FILE).load()
 
     def on_sigterm(signum, frame):
-        if state_ref[0] is not None:
-            try:
-                save_state(state_ref[0])
-            except Exception:
-                pass
+        try:
+            store.flush(force=True)
+        except Exception:
+            pass
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, on_sigterm)
     signal.signal(signal.SIGINT, on_sigterm)
 
-    threading.Thread(target=socket_server, args=(state_ref,), daemon=True).start()
+    threading.Thread(target=socket_server, args=(store,), daemon=True).start()
 
     try:
-        main_loop(state_ref)
+        main_loop(store)
     finally:
-        if state_ref[0] is not None:
-            try:
-                save_state(state_ref[0])
-            except Exception:
-                pass
+        try:
+            store.flush(force=True)
+        except Exception:
+            pass
