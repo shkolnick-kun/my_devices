@@ -832,7 +832,7 @@ def main_loop(store):
                 if time.time() - us["last_notify"] >= r["notify"] * 60:
                     send_notify(user, "Time left",
                                 f"{max(0, quota - usage)} min.")
-                    store.update_last_notify_if_zero(user, time.time())
+                    store.update(user, last_notify=time.time())
 
         store.flush()
         time.sleep(TICK)
