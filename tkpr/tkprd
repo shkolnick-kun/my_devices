@@ -41,6 +41,31 @@ def log(msg):
     except Exception:
         pass
 
+# --- Parents group helpers ---
+_PARENTS_GID = None
+_PARENTS_GID_DONE = False
+
+def _get_parents_gid():
+    global _PARENTS_GID, _PARENTS_GID_DONE
+    if not _PARENTS_GID_DONE:
+        try:
+            _PARENTS_GID = grp.getgrnam("parents").gr_gid
+        except KeyError:
+            _PARENTS_GID = None
+            log("_get_parents_gid: group 'parents' not found")
+        _PARENTS_GID_DONE = True
+    return _PARENTS_GID
+
+def _is_parent(username):
+    parents_gid = _get_parents_gid()
+    if parents_gid is None:
+        return False
+    try:
+        p = pwd.getpwnam(username)
+    except KeyError:
+        return False
+    return parents_gid in os.getgrouplist(p.pw_name, p.pw_gid)
+
 # --- Config (read-only for the daemon) ---
 def load_conf():
     rules = []
@@ -157,7 +182,6 @@ def parse_times_struct(times_str):
     return days, intervals
 
 def _days_cover(day_spec, dow):
-    """Покрывает ли day_spec ('Al'|'Wk'|list) день недели dow (0=Mo)."""
     if day_spec == "Al":
         return True
     if day_spec == "Wk":
@@ -169,11 +193,6 @@ def _rule_covers_day(r, dow):
     return _days_cover(days, dow)
 
 def get_rules_from_conf(username):
-    """Вернуть список правил пользователя (явные; если нет — '*').
-
-    Явные возвращаются всегда, если они есть (все), с is_wildcard=False.
-    Если явных нет — все '*' с is_wildcard=True.
-    """
     rules = load_conf()
     explicit = [r for r in rules if username in r["users"]]
     if explicit:
@@ -197,7 +216,6 @@ def get_rules_from_conf(username):
     return result
 
 def set_rules_in_conf(username, rules):
-    """Заменить все явные правила пользователя на список rules."""
     built = []
     for i, r in enumerate(rules):
         err = validate_rule_fields(r.get("maxidle", 0), r.get("maxday", 0),
@@ -239,7 +257,6 @@ def set_rules_in_conf(username, rules):
     return [b.split(":")[0] for b in built], None
 
 def delete_rules_in_conf(username):
-    """Удалить все явные правила пользователя."""
     with CONF_LOCK:
         lines = _read_conf_raw()
         out = []
@@ -336,17 +353,6 @@ def list_system_users():
             else:
                 explicit_users.add(u)
 
-    parents_gid = _get_parents_gid()
-
-    def is_parent(name):
-        if parents_gid is None:
-            return False
-        try:
-            p = pwd.getpwnam(name)
-        except KeyError:
-            return False
-        return parents_gid in os.getgrouplist(p.pw_name, p.pw_gid)
-
     result = []
     seen = set()
     for p in pwd.getpwall():
@@ -354,7 +360,7 @@ def list_system_users():
             continue
         if p.pw_shell.endswith("nologin") or p.pw_shell.endswith("false"):
             continue
-        if is_parent(p.pw_name):
+        if _is_parent(p.pw_name):
             continue
         seen.add(p.pw_name)
         display = (p.pw_gecos or "").split(",")[0].strip() or p.pw_name
@@ -373,7 +379,7 @@ def list_system_users():
             p = pwd.getpwnam(u)
         except KeyError:
             continue
-        if is_parent(u):
+        if _is_parent(u):
             continue
         display = (p.pw_gecos or "").split(",")[0].strip() or p.pw_name
         result.append({
@@ -462,15 +468,6 @@ class StateStore:
                     changed = True
             if changed:
                 self._dirty = True
-
-    def update_last_notify_if_zero(self, username, value):
-        with self._lock:
-            u = self._user_locked(username)
-            if u["last_notify"] == 0:
-                u["last_notify"] = value
-                self._dirty = True
-                return True
-            return False
 
     def add_extra(self, username, minutes):
         with self._lock:
@@ -612,19 +609,20 @@ def match_intervals(intervals, now):
 def find_rule(rules, username, now):
     """Return (rule, interval, next_start, found).
 
+    Родители (группа 'parents') не ограничиваются никогда:
+    возвращаем found=False, чтобы main_loop пропустил пользователя.
+
     Приоритет: для текущего дня, если есть явное правило, покрывающее
     сегодняшний день — рассматриваются только явные правила (все).
     Иначе — '*' правила.
-
-    Возвращает первое правило, которое сейчас разрешает.
-    Если ни одно не разрешает — первое правило с interval=None
-    и ближайшим next_start среди всех.
     """
+    if _is_parent(username):
+        return None, None, None, False
+
     dow = now.weekday()
     explicit = [r for r in rules if username in r["users"]]
     wildcard = [r for r in rules if "*" in r["users"]]
 
-    # Приоритет по дню: явное правило, покрывающее сегодня, важнее '*'.
     explicit_today = [r for r in explicit if _rule_covers_day(r, dow)]
     if explicit_today:
         candidates = explicit_today
@@ -736,12 +734,17 @@ def main_loop(store):
 
         logged = get_logged_in_users()
 
-        for user in logged - prev_logged:
+        # При новом логине — сброс last_usage_tick, чтобы первый
+        # инкремент usage не был мгновенным.
+        new_logins = logged - prev_logged
+        if new_logins:
+            log(f"new login(s): {sorted(new_logins)}; "
+                f"logged={sorted(logged)} prev={sorted(prev_logged)}")
+        for user in new_logins:
             warned_quota.discard(user)
             warned_interval.pop(user, None)
             warned_idle.discard(user)
             store.update(user,
-                         last_notify=0,
                          last_usage_tick=time.time(),
                          forbidden_since=0)
         warned_quota &= logged
@@ -751,6 +754,10 @@ def main_loop(store):
         rules = load_conf()
 
         for user in logged:
+            # Родители не ограничиваются — пропускаем до get_user.
+            if _is_parent(user):
+                continue
+
             us = store.get_user(user)
             if us.get("terminating"):
                 continue
@@ -843,20 +850,6 @@ def peer_uid(conn):
                             struct.calcsize("3i"))
     pid, uid, gid = struct.unpack("3i", creds)
     return uid
-
-_PARENTS_GID = None
-_PARENTS_GID_DONE = False
-
-def _get_parents_gid():
-    global _PARENTS_GID, _PARENTS_GID_DONE
-    if not _PARENTS_GID_DONE:
-        try:
-            _PARENTS_GID = grp.getgrnam("parents").gr_gid
-        except KeyError:
-            _PARENTS_GID = None
-            log("is_authorized: group 'parents' not found")
-        _PARENTS_GID_DONE = True
-    return _PARENTS_GID
 
 def is_authorized(uid):
     if uid == 0:
