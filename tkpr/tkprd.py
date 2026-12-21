@@ -342,7 +342,7 @@ def set_wildcard_rules_in_conf(rules):
     return [b.split(":")[0] for b in built], None
 
 def list_system_users():
-    """Все системные пользователи, кроме членов группы parents."""
+    """All system users except members of the 'parents' group."""
     rules = load_conf()
     explicit_users = set()
     has_wildcard_rule = False
@@ -609,12 +609,12 @@ def match_intervals(intervals, now):
 def find_rule(rules, username, now):
     """Return (rule, interval, next_start, found).
 
-    Родители (группа 'parents') не ограничиваются никогда:
-    возвращаем found=False, чтобы main_loop пропустил пользователя.
+    Members of the 'parents' group are never restricted:
+    return found=False so main_loop skips the user.
 
-    Приоритет: для текущего дня, если есть явное правило, покрывающее
-    сегодняшний день — рассматриваются только явные правила (все).
-    Иначе — '*' правила.
+    Priority: for the current day, if an explicit rule covers
+    today — only explicit rules are considered (all of them).
+    Otherwise — '*' rules.
     """
     if _is_parent(username):
         return None, None, None, False
@@ -734,8 +734,8 @@ def main_loop(store):
 
         logged = get_logged_in_users()
 
-        # При новом логине — сброс last_usage_tick, чтобы первый
-        # инкремент usage не был мгновенным.
+        # On a new login, reset last_usage_tick so the first
+        # usage increment is not instantaneous.
         new_logins = logged - prev_logged
         if new_logins:
             log(f"new login(s): {sorted(new_logins)}; "
@@ -754,7 +754,7 @@ def main_loop(store):
         rules = load_conf()
 
         for user in logged:
-            # Родители не ограничиваются — пропускаем до get_user.
+            # Parents are not restricted — skip before get_user.
             if _is_parent(user):
                 continue
 

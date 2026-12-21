@@ -25,11 +25,11 @@ from PyQt5.QtCore import QTimer, Qt
 class WarnDialog(QDialog):
     def __init__(self, minutes=5):
         super().__init__()
-        self.setWindowTitle("Время вышло")
+        self.setWindowTitle("Time is up")
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.Dialog)
         self.setFixedSize(400, 200)
         layout = QVBoxLayout()
-        self.label = QLabel(f"Сеанс будет завершён через {minutes} мин.\nСохраните работу.")
+        self.label = QLabel(f"Session will end in {minutes} min.\nSave your work.")
         self.label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.label)
         btn = QPushButton("OK")
@@ -46,7 +46,7 @@ class WarnDialog(QDialog):
             self.accept()
             return
         m, s = divmod(self.remaining, 60)
-        self.label.setText(f"Сеанс будет завершён через {m}:{s:02d}\nСохраните работу.")
+        self.label.setText(f"Session will end in {m}:{s:02d}\nSave your work.")
 
 def show_dialog(signum, frame):
     app = QApplication.instance() or QApplication(sys.argv)
@@ -57,7 +57,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGUSR1, show_dialog)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    # Просто ждём сигналов; для реальной работы нужен event loop
-    # В упрощённой версии агент не нужен, если демон сам убивает сеанс.
-    # Оставляем как заготовку.
+    # Just wait for signals; for real operation an event loop is needed.
+    # In the simplified version the agent is not needed if the daemon kills
+    # the session itself. Left as a stub.
     sys.exit(app.exec_())

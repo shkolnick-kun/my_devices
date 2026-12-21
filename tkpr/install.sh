@@ -48,12 +48,12 @@ chown root:parents /etc/tkpr/tkpr.conf
 chmod 660 /etc/tkpr/tkpr.conf
 
 # Binaries
-cp tkprd /usr/local/bin/tkprd
-cp tkprctl /usr/local/bin/tkprctl
-cp tkpr-notify /usr/local/bin/tkpr-notify
-cp tkpr-gui /usr/local/bin/tkpr-gui
-chmod 755 /usr/local/bin/tkprd /usr/local/bin/tkprctl \
-          /usr/local/bin/tkpr-notify /usr/local/bin/tkpr-gui
+cp tkprd.py /usr/local/bin/tkprd.py
+cp tkprctl.py /usr/local/bin/tkprctl.py
+cp tkpr-notify.py /usr/local/bin/tkpr-notify.py
+cp tkpr-gui.py /usr/local/bin/tkpr-gui.py
+chmod 755 /usr/local/bin/tkprd.py /usr/local/bin/tkprctl.py \
+          /usr/local/bin/tkpr-notify.py /usr/local/bin/tkpr-gui.py
 
 # Init script
 cat > /etc/init.d/tkprd <<'EOF'
@@ -66,25 +66,39 @@ cat > /etc/init.d/tkprd <<'EOF'
 # Default-Stop:      0 1 6
 # Short-Description: Tkpr parental control daemon
 ### END INIT INFO
-DAEMON=/usr/local/bin/tkprd
+DAEMON=/usr/local/bin/tkprd.py
 PIDFILE=/run/tkprd.pid
 
 case "$1" in
   start)
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "tkprd already running (pid $(cat "$PIDFILE"))"
+        exit 0
+    fi
     echo "Starting tkprd..."
-    start-stop-daemon --start --background --make-pidfile --pidfile $PIDFILE \
-        --exec $DAEMON
+    start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
+        --exec "$DAEMON" --startas "$DAEMON"
     ;;
   stop)
     echo "Stopping tkprd..."
-    start-stop-daemon --stop --pidfile $PIDFILE --retry TERM/10/KILL/5
-    rm -f $PIDFILE
+    start-stop-daemon --stop --pidfile "$PIDFILE" --retry TERM/10/KILL/5
+    rm -f "$PIDFILE"
     ;;
   restart)
-    $0 stop; $0 start
+    "$0" stop
+    "$0" start
+    ;;
+  status)
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "tkprd is running (pid $(cat "$PIDFILE"))"
+        exit 0
+    else
+        echo "tkprd is not running"
+        exit 1
+    fi
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart}"
+    echo "Usage: $0 {start|stop|restart|status}"
     exit 1
     ;;
 esac
@@ -98,7 +112,7 @@ cat > /etc/xdg/autostart/tkpr-notify.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Tkpr Notify
-Exec=/usr/local/bin/tkpr-notify
+Exec=/usr/local/bin/tkpr-notify.py
 Terminal=false
 Hidden=false
 EOF
@@ -109,7 +123,7 @@ cat > /usr/share/applications/tkpr-gui.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Tkpr Parental Control
-Exec=/usr/local/bin/tkpr-gui
+Exec=/usr/local/bin/tkpr-gui.py
 Terminal=false
 Categories=System;Settings;
 EOF
@@ -125,5 +139,5 @@ echo "       usermod -aG parents <parent_user>"
 echo "  2. Log out and log back in (or run: newgrp parents)"
 echo "  3. Edit /etc/tkpr/tkpr.conf"
 echo "  4. Restart the daemon: /etc/init.d/tkprd restart"
-echo "  5. Test: tkprctl list"
-echo "  6. Launch GUI: tkpr-gui"
+echo "  5. Test: tkprctl.py list"
+echo "  6. Launch GUI: tkpr-gui.py"

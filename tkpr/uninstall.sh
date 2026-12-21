@@ -18,18 +18,20 @@
 # <https://www.gnu.org/licenses/>.
 
 set -e
-[ "$(id -u)" -eq 0 ] || { echo "Запустите от root"; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "Run as root"; exit 1; }
 
-echo "=== Удаление tkpr ==="
+echo "=== Uninstalling tkpr ==="
 /etc/init.d/tkprd stop 2>/dev/null || true
 update-rc.d -f tkprd remove 2>/dev/null || true
 
 rm -f /etc/init.d/tkprd
-rm -f /usr/local/bin/tkprd /usr/local/bin/tkprctl /usr/local/bin/tkpr-notify /usr/local/bin/tkpr-gui
+rm -f /usr/local/bin/tkprd.py /usr/local/bin/tkprctl.py \
+      /usr/local/bin/tkpr-notify.py /usr/local/bin/tkpr-gui.py
 rm -f /etc/xdg/autostart/tkpr-notify.desktop
+rm -f /usr/share/applications/tkpr-gui.desktop
 rm -f /run/tkpr.sock /run/tkprd.pid
 rm -rf /etc/tkpr /var/lib/tkpr
 rm -f /var/log/tkprd.log
 
-echo "Группа parents не удалена (может использоваться другими приложениями)."
-echo "=== Удаление завершено ==="
+echo "The 'parents' group was not removed (it may be used by other applications)."
+echo "=== Uninstall complete ==="
