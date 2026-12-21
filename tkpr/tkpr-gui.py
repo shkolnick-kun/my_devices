@@ -19,6 +19,33 @@
 # <https://www.gnu.org/licenses/>.
 
 import os, sys, json, socket, struct
+
+# --- i18n package path ---
+def _setup_path():
+    try:
+        import i18n  # noqa: F401
+        return
+    except ImportError:
+        pass
+    for p in ("/usr/local/lib/tkpr",):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        import i18n  # noqa: F401
+    except ImportError:
+        sys.stderr.write(
+            "tkpr-gui: cannot find the 'i18n' package. "
+            "Install it to /usr/local/lib/tkpr/i18n or run from the repository.\n"
+        )
+        sys.exit(1)
+
+_setup_path()
+import i18n as _i18n
+
+_trans = _i18n.setup()
+_ = _trans.gettext
+ngettext = _trans.ngettext
+
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QComboBox, QPushButton, QLabel, QDialog, QDialogButtonBox,
@@ -63,6 +90,20 @@ def send(req, timeout=5):
         s.close()
     return json.loads(data.decode())
 
+def _err_text(resp):
+    code = resp.get("code")
+    if code == "permission_denied":
+        return _("Permission denied")
+    if code == "user_required":
+        return _("User is required")
+    if code == "bad_minutes":
+        return _("MINUTES must be an integer")
+    if code == "bad_rules":
+        return _("Invalid rules")
+    if code == "unknown_command":
+        return _("Unknown command")
+    return resp.get("error", _("unknown error"))
+
 # --- Time helpers ---
 def minutes_to_qtime(m):
     return QTime((m // 60) % 24, m % 60)
@@ -75,14 +116,14 @@ def format_minutes(m):
 
 def format_days(days):
     if days == "Al":
-        return "All days"
+        return _("All days")
     if days == "Wk":
-        return "Weekdays"
+        return _("Weekdays")
     return ",".join(DAY_LABELS[DAYS.index(d)] for d in days if d in DAYS)
 
 def format_intervals(intervals):
     if not intervals:
-        return "all day"
+        return _("all day")
     return ", ".join(f"{format_minutes(s)}–{format_minutes(e)}" for s, e in intervals)
 
 # --- Rule card dialog ---
@@ -91,17 +132,17 @@ class RuleDialog(QDialog):
 
     def __init__(self, rule, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Rule")
+        self.setWindowTitle(_("Rule"))
         self.setMinimumWidth(520)
 
         layout = QVBoxLayout()
 
         # Days
-        days_box = QGroupBox("Days")
+        days_box = QGroupBox(_("Days"))
         days_layout = QVBoxLayout()
-        self.rb_all = QRadioButton("All days")
-        self.rb_week = QRadioButton("Weekdays (Mon–Fri)")
-        self.rb_custom = QRadioButton("Custom:")
+        self.rb_all = QRadioButton(_("All days"))
+        self.rb_week = QRadioButton(_("Weekdays (Mon–Fri)"))
+        self.rb_custom = QRadioButton(_("Custom:"))
         self.day_group = QButtonGroup(self)
         self.day_group.addButton(self.rb_all, 0)
         self.day_group.addButton(self.rb_week, 1)
@@ -124,7 +165,7 @@ class RuleDialog(QDialog):
         layout.addWidget(days_box)
 
         # Intervals
-        iv_box = QGroupBox("Allowed time")
+        iv_box = QGroupBox(_("Allowed time"))
         iv_layout = QVBoxLayout()
         self.iv_container = QWidget()
         self.iv_rows_layout = QVBoxLayout()
@@ -136,40 +177,40 @@ class RuleDialog(QDialog):
         self.iv_scroll.setWidget(self.iv_container)
         self.iv_scroll.setMinimumHeight(110)
         iv_layout.addWidget(self.iv_scroll)
-        self.btn_add_iv = QPushButton("+ Add interval")
+        self.btn_add_iv = QPushButton(_("+ Add interval"))
         self.btn_add_iv.clicked.connect(lambda: self._add_interval_row())
         iv_layout.addWidget(self.btn_add_iv)
         iv_box.setLayout(iv_layout)
         layout.addWidget(iv_box)
 
         # Limits
-        limits_box = QGroupBox("Limits")
+        limits_box = QGroupBox(_("Limits"))
         form = QFormLayout()
         self.sp_maxday = QSpinBox()
         self.sp_maxday.setRange(0, 1440)
-        self.sp_maxday.setSuffix(" min")
-        self.sp_maxday.setSpecialValueText("no limit")
+        self.sp_maxday.setSuffix(_(" min"))
+        self.sp_maxday.setSpecialValueText(_("no limit"))
         self.sp_maxidle = QSpinBox()
         self.sp_maxidle.setRange(0, 600)
-        self.sp_maxidle.setSuffix(" min")
-        self.sp_maxidle.setSpecialValueText("off")
+        self.sp_maxidle.setSuffix(_(" min"))
+        self.sp_maxidle.setSpecialValueText(_("off"))
         self.sp_warn = QSpinBox()
         self.sp_warn.setRange(1, 60)
-        self.sp_warn.setSuffix(" min")
+        self.sp_warn.setSuffix(_(" min"))
         self.sp_notify = QSpinBox()
         self.sp_notify.setRange(0, 240)
-        self.sp_notify.setSuffix(" min")
-        self.sp_notify.setSpecialValueText("off")
-        form.addRow("Daily limit:", self.sp_maxday)
-        form.addRow("Idle timeout:", self.sp_maxidle)
-        form.addRow("Warn before:", self.sp_warn)
-        form.addRow("Notify every:", self.sp_notify)
+        self.sp_notify.setSuffix(_(" min"))
+        self.sp_notify.setSpecialValueText(_("off"))
+        form.addRow(_("Daily limit:"), self.sp_maxday)
+        form.addRow(_("Idle timeout:"), self.sp_maxidle)
+        form.addRow(_("Warn before:"), self.sp_warn)
+        form.addRow(_("Notify every:"), self.sp_notify)
         limits_box.setLayout(form)
         layout.addWidget(limits_box)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Save")
-        buttons.button(QDialogButtonBox.Cancel).setText("Cancel")
+        buttons.button(QDialogButtonBox.Ok).setText(_("Save"))
+        buttons.button(QDialogButtonBox.Cancel).setText(_("Cancel"))
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -222,9 +263,9 @@ class RuleDialog(QDialog):
         te_to.setTime(minutes_to_qtime(end_min))
         btn_del = QPushButton("✕")
         btn_del.setFixedWidth(28)
-        h.addWidget(QLabel("from"))
+        h.addWidget(QLabel(_("from")))
         h.addWidget(te_from)
-        h.addWidget(QLabel("to"))
+        h.addWidget(QLabel(_("to")))
         h.addWidget(te_to)
         h.addStretch()
         h.addWidget(btn_del)
@@ -247,7 +288,7 @@ class RuleDialog(QDialog):
             s = qtime_to_minutes(w._te_from.time())
             e = qtime_to_minutes(w._te_to.time())
             if e <= s:
-                return None, f"Interval {i + 1}: end must be later than start."
+                return None, _("Interval %(i)d: end must be later than start.") % {"i": i + 1}
             intervals.append([s, e])
         return intervals, None
 
@@ -261,11 +302,11 @@ class RuleDialog(QDialog):
     def _on_save(self):
         days = self._collect_days()
         if isinstance(days, list) and not days:
-            QMessageBox.warning(self, "Error", "Select at least one day.")
+            QMessageBox.warning(self, _("Error"), _("Select at least one day."))
             return
         intervals, err = self._collect_intervals()
         if err:
-            QMessageBox.warning(self, "Error", err)
+            QMessageBox.warning(self, _("Error"), err)
             return
         self._result = {
             "days": days,
@@ -289,17 +330,16 @@ class UsersTab(QWidget):
         layout = QVBoxLayout()
 
         top = QHBoxLayout()
-        top.addWidget(QLabel("User:"))
+        top.addWidget(QLabel(_("User:")))
         self.combo = QComboBox()
         self.combo.setMinimumWidth(280)
         self.combo.currentIndexChanged.connect(self._on_user_changed)
         top.addWidget(self.combo, 1)
-        btn_refresh = QPushButton("Refresh")
+        btn_refresh = QPushButton(_("Refresh"))
         btn_refresh.clicked.connect(self.refresh)
         top.addWidget(btn_refresh)
         layout.addLayout(top)
 
-        # Card
         card = QFrame()
         card.setFrameShape(QFrame.StyledPanel)
         card_layout = QVBoxLayout()
@@ -315,22 +355,23 @@ class UsersTab(QWidget):
         layout.addWidget(card)
 
         bonus = QHBoxLayout()
-        bonus.addWidget(QLabel("Bonus:"))
+        bonus.addWidget(QLabel(_("Bonus:")))
         for mins in (15, 30, 60):
-            b = QPushButton(f"+{mins} min")
+            b = QPushButton(_("+%(n)d min") % {"n": mins})
             b.clicked.connect(lambda _=False, m=mins: self.change_extra(m))
             bonus.addWidget(b)
-        b = QPushButton("−10 min")
+        b = QPushButton(_("−%(n)d min") % {"n": 10})
         b.clicked.connect(lambda: self.change_extra(-10))
         bonus.addWidget(b)
         bonus.addStretch()
         layout.addLayout(bonus)
 
-        # Rules table
-        layout.addWidget(QLabel("User rules:"))
+        layout.addWidget(QLabel(_("User rules:")))
         self.rules_table = QTableWidget(0, 6)
-        self.rules_table.setHorizontalHeaderLabels(
-            ["Days", "Intervals", "Limit", "Idle", "Warn", "Notify"])
+        self.rules_table.setHorizontalHeaderLabels([
+            _("Days"), _("Intervals"), _("Limit"),
+            _("Idle"), _("Warn"), _("Notify"),
+        ])
         self.rules_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.rules_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.rules_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -338,11 +379,11 @@ class UsersTab(QWidget):
         layout.addWidget(self.rules_table)
 
         rbtns = QHBoxLayout()
-        self.btn_edit_rule = QPushButton("Edit rule…")
+        self.btn_edit_rule = QPushButton(_("Edit rule…"))
         self.btn_edit_rule.clicked.connect(self.edit_rule)
-        self.btn_add_rule = QPushButton("+ Add rule")
+        self.btn_add_rule = QPushButton(_("+ Add rule"))
         self.btn_add_rule.clicked.connect(self.add_rule)
-        self.btn_del_rule = QPushButton("Delete rule")
+        self.btn_del_rule = QPushButton(_("Delete rule"))
         self.btn_del_rule.clicked.connect(self.delete_rule)
         rbtns.addWidget(self.btn_edit_rule)
         rbtns.addWidget(self.btn_add_rule)
@@ -361,10 +402,10 @@ class UsersTab(QWidget):
         try:
             resp = send({"cmd": "users"})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return
         if not resp.get("ok"):
-            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
+            self.status.setText(_("Error: %(err)s") % {"err": _err_text(resp)})
             return
         self._users = resp.get("users", [])
         current = self.combo.currentData()
@@ -374,9 +415,9 @@ class UsersTab(QWidget):
             display = u.get("display") or u["user"]
             label = f"{display} ({u['user']})"
             if u.get("has_rule"):
-                label += "  [personal]"
+                label += "  " + _("[personal]")
             elif u.get("is_wildcard"):
-                label += "  [wildcard]"
+                label += "  " + _("[wildcard]")
             self.combo.addItem(label, u["user"])
         if current is not None:
             idx = self.combo.findData(current)
@@ -384,7 +425,9 @@ class UsersTab(QWidget):
                 self.combo.setCurrentIndex(idx)
         self.combo.blockSignals(False)
         self._on_user_changed()
-        self.status.setText(f"Users: {len(self._users)}")
+        self.status.setText(
+            ngettext("Users: %(n)d", "Users: %(n)d", len(self._users))
+            % {"n": len(self._users)})
 
     def _on_user_changed(self):
         user = self.combo.currentData()
@@ -395,7 +438,7 @@ class UsersTab(QWidget):
             lst = send({"cmd": "list"})
             gr = send({"cmd": "get_rules", "user": user})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return
         entry = None
         if lst.get("ok"):
@@ -404,23 +447,24 @@ class UsersTab(QWidget):
                     entry = u
                     break
         if entry is None:
-            self.lbl_usage.setText("Used today: —")
-            self.lbl_quota.setText("Daily limit: —")
-            self.lbl_extra.setText("Bonus: —")
-            self.lbl_remain.setText("Remaining: —")
+            self.lbl_usage.setText(_("Used today: —"))
+            self.lbl_quota.setText(_("Daily limit: —"))
+            self.lbl_extra.setText(_("Bonus: —"))
+            self.lbl_remain.setText(_("Remaining: —"))
         else:
             usage = int(entry.get("usage", 0))
             extra = int(entry.get("extra", 0))
             maxday = int(entry.get("maxday", 0))
             quota = (maxday + extra) if maxday > 0 else None
             remain = max(0, quota - usage) if quota is not None else None
-            self.lbl_usage.setText(f"Used today: {usage} min")
+            self.lbl_usage.setText(_("Used today: %(n)d min") % {"n": usage})
             self.lbl_quota.setText(
-                f"Daily limit: {maxday} min" if maxday > 0
-                else "Daily limit: no limit")
-            self.lbl_extra.setText(f"Bonus: {extra} min")
+                _("Daily limit: %(n)d min") % {"n": maxday} if maxday > 0
+                else _("Daily limit: no limit"))
+            self.lbl_extra.setText(_("Bonus: %(n)d min") % {"n": extra})
             self.lbl_remain.setText(
-                f"Remaining: {remain} min" if remain is not None else "Remaining: —")
+                _("Remaining: %(n)d min") % {"n": remain}
+                if remain is not None else _("Remaining: —"))
 
         rules = gr.get("rules") if gr.get("ok") else []
         self._fill_rules_table(rules)
@@ -447,18 +491,18 @@ class UsersTab(QWidget):
     def change_extra(self, mins):
         user = self.combo.currentData()
         if not user:
-            self.status.setText("Select a user.")
+            self.status.setText(_("Select a user."))
             return
         try:
             resp = send({"cmd": "add_extra", "user": user, "minutes": mins})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return
         if not resp.get("ok"):
-            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
+            self.status.setText(_("Error: %(err)s") % {"err": _err_text(resp)})
             return
         self._on_user_changed()
-        self.status.setText(f"Bonus updated: extra={resp.get('extra')}")
+        self.status.setText(_("Bonus updated: extra=%(n)d") % {"n": resp.get("extra")})
 
     def _current_rules(self):
         user = self.combo.currentData()
@@ -467,7 +511,7 @@ class UsersTab(QWidget):
         try:
             gr = send({"cmd": "get_rules", "user": user})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return None, None
         return user, gr.get("rules", []) if gr.get("ok") else []
 
@@ -477,7 +521,7 @@ class UsersTab(QWidget):
             return
         row = self.rules_table.currentRow()
         if row < 0 or row >= len(rules):
-            self.status.setText("Select a rule in the table.")
+            self.status.setText(_("Select a rule in the table."))
             return
         dlg = RuleDialog(rules[row], self)
         if dlg.exec_() != QDialog.Accepted:
@@ -507,7 +551,7 @@ class UsersTab(QWidget):
             return
         row = self.rules_table.currentRow()
         if row < 0 or row >= len(rules):
-            self.status.setText("Select a rule in the table.")
+            self.status.setText(_("Select a rule in the table."))
             return
         del rules[row]
         self._save_rules(user, rules)
@@ -516,13 +560,13 @@ class UsersTab(QWidget):
         try:
             resp = send({"cmd": "set_rules", "user": user, "rules": rules})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return
         if not resp.get("ok"):
-            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
+            self.status.setText(_("Error: %(err)s") % {"err": _err_text(resp)})
             return
         self._on_user_changed()
-        self.status.setText("Rules saved.")
+        self.status.setText(_("Rules saved."))
 
 # --- Wildcard tab ---
 class WildcardTab(QWidget):
@@ -531,11 +575,13 @@ class WildcardTab(QWidget):
         self._rules = []
 
         layout = QVBoxLayout()
-        layout.addWidget(QLabel("Wildcard rules (for all users without a personal rule for today):"))
+        layout.addWidget(QLabel(_("Wildcard rules (for all users without a personal rule for today):")))
 
         self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(
-            ["Days", "Intervals", "Limit", "Idle", "Warn", "Notify"])
+        self.table.setHorizontalHeaderLabels([
+            _("Days"), _("Intervals"), _("Limit"),
+            _("Idle"), _("Warn"), _("Notify"),
+        ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -543,13 +589,13 @@ class WildcardTab(QWidget):
         layout.addWidget(self.table)
 
         btns = QHBoxLayout()
-        btn_refresh = QPushButton("Refresh")
+        btn_refresh = QPushButton(_("Refresh"))
         btn_refresh.clicked.connect(self.refresh)
-        btn_edit = QPushButton("Edit…")
+        btn_edit = QPushButton(_("Edit…"))
         btn_edit.clicked.connect(self.edit_rule)
-        btn_add = QPushButton("+ Add")
+        btn_add = QPushButton(_("+ Add"))
         btn_add.clicked.connect(self.add_rule)
-        btn_del = QPushButton("Delete")
+        btn_del = QPushButton(_("Delete"))
         btn_del.clicked.connect(self.delete_rule)
         btns.addWidget(btn_refresh)
         btns.addWidget(btn_edit)
@@ -569,10 +615,10 @@ class WildcardTab(QWidget):
         try:
             resp = send({"cmd": "get_wildcard_rules"})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return
         if not resp.get("ok"):
-            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
+            self.status.setText(_("Error: %(err)s") % {"err": _err_text(resp)})
             return
         self._rules = resp.get("rules", [])
         self.table.setRowCount(0)
@@ -585,12 +631,14 @@ class WildcardTab(QWidget):
             self.table.setItem(row, 3, QTableWidgetItem(str(r["maxidle"])))
             self.table.setItem(row, 4, QTableWidgetItem(str(r["warn"])))
             self.table.setItem(row, 5, QTableWidgetItem(str(r["notify"])))
-        self.status.setText(f"Wildcard rules: {len(self._rules)}")
+        self.status.setText(
+            ngettext("Wildcard rules: %(n)d", "Wildcard rules: %(n)d", len(self._rules))
+            % {"n": len(self._rules)})
 
     def edit_rule(self):
         row = self.table.currentRow()
         if row < 0 or row >= len(self._rules):
-            self.status.setText("Select a rule.")
+            self.status.setText(_("Select a rule."))
             return
         dlg = RuleDialog(self._rules[row], self)
         if dlg.exec_() != QDialog.Accepted:
@@ -614,7 +662,7 @@ class WildcardTab(QWidget):
     def delete_rule(self):
         row = self.table.currentRow()
         if row < 0 or row >= len(self._rules):
-            self.status.setText("Select a rule.")
+            self.status.setText(_("Select a rule."))
             return
         del self._rules[row]
         self._save()
@@ -623,26 +671,26 @@ class WildcardTab(QWidget):
         try:
             resp = send({"cmd": "set_wildcard_rules", "rules": self._rules})
         except Exception as e:
-            self.status.setText(f"Error talking to daemon: {e}")
+            self.status.setText(_("Error talking to daemon: %(err)s") % {"err": e})
             return
         if not resp.get("ok"):
-            self.status.setText(f"Error: {resp.get('error', 'unknown')}")
+            self.status.setText(_("Error: %(err)s") % {"err": _err_text(resp)})
             return
         self.refresh()
-        self.status.setText("Wildcard rules saved.")
+        self.status.setText(_("Wildcard rules saved."))
 
 # --- Main window ---
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Tkpr — Parental Control")
+        self.setWindowTitle(_("Tkpr — Parental Control"))
         self.resize(820, 620)
 
         tabs = QTabWidget()
         self.users_tab = UsersTab()
         self.wildcard_tab = WildcardTab()
-        tabs.addTab(self.users_tab, "Users")
-        tabs.addTab(self.wildcard_tab, "Wildcard rules")
+        tabs.addTab(self.users_tab, _("Users"))
+        tabs.addTab(self.wildcard_tab, _("Wildcard rules"))
         self.setCentralWidget(tabs)
 
         self.timer = QTimer()

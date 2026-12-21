@@ -21,7 +21,7 @@ set -e
 
 echo "=== Installing tkpr ==="
 apt-get update
-apt-get install -y python3 python3-pyqt5 python3-utmp xprintidle libnotify-bin
+apt-get install -y python3 python3-pyqt5 python3-utmp xprintidle libnotify-bin gettext
 
 # Create parents group if missing
 if ! getent group parents >/dev/null; then
@@ -30,7 +30,7 @@ if ! getent group parents >/dev/null; then
 fi
 
 # Directories
-mkdir -p /etc/tkpr /var/lib/tkpr /var/log
+mkdir -p /etc/tkpr /var/lib/tkpr /var/log /usr/local/lib/tkpr/i18n
 touch /var/log/tkprd.log
 
 chown root:parents /etc/tkpr
@@ -47,6 +47,10 @@ fi
 chown root:parents /etc/tkpr/tkpr.conf
 chmod 660 /etc/tkpr/tkpr.conf
 
+# i18n package
+cp i18n/__init__.py /usr/local/lib/tkpr/i18n/__init__.py
+chmod 644 /usr/local/lib/tkpr/i18n/__init__.py
+
 # Binaries
 cp tkprd.py /usr/local/bin/tkprd.py
 cp tkprctl.py /usr/local/bin/tkprctl.py
@@ -54,6 +58,19 @@ cp tkpr-notify.py /usr/local/bin/tkpr-notify.py
 cp tkpr-gui.py /usr/local/bin/tkpr-gui.py
 chmod 755 /usr/local/bin/tkprd.py /usr/local/bin/tkprctl.py \
           /usr/local/bin/tkpr-notify.py /usr/local/bin/tkpr-gui.py
+
+# Translations
+if command -v msgfmt >/dev/null 2>&1; then
+    ./build-locale.sh mo
+    if [ -d build/locale ]; then
+        mkdir -p /usr/share/locale
+        cp -r build/locale/* /usr/share/locale/
+        echo "Installed translations to /usr/share/locale"
+    fi
+else
+    echo "Warning: msgfmt not found; translations not installed." >&2
+    echo "         Install gettext and re-run, or install .mo manually." >&2
+fi
 
 # Init script
 cat > /etc/init.d/tkprd <<'EOF'

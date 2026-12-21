@@ -1,0 +1,319 @@
+# tkpr translation template.
+# Copyright (C) 2024  tkpr contributors
+# This file is distributed under the same license as the tkpr package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: tkpr\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2024-01-01 00:00+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+# --- tkprd.py: notifications ---
+msgid "Time is up"
+msgstr ""
+
+msgid "The session will be terminated."
+msgstr ""
+
+msgid "Idle"
+msgstr ""
+
+msgid "Session will end in %(warn)d min."
+msgstr ""
+
+msgid "Session will be terminated."
+msgstr ""
+
+msgid "Forbidden time"
+msgstr ""
+
+msgid "Session will end in %(grace)d sec."
+msgstr ""
+
+msgid "Allowed interval ends in %(remain)d min."
+msgstr ""
+
+msgid "Time left"
+msgstr ""
+
+msgid "%(remain)d min until daily limit."
+msgstr ""
+
+msgid "%(remain)d min."
+msgstr ""
+
+# --- tkprctl.py ---
+msgid "Usage:"
+msgstr ""
+
+msgid "Options:"
+msgstr ""
+
+msgid "  --json   print raw JSON instead of human-readable text"
+msgstr ""
+
+msgid "Note: NOTIFY is a config field. Edit /etc/tkpr/tkpr.conf"
+msgstr ""
+
+msgid "      to change the periodic notification interval."
+msgstr ""
+
+msgid "Permission denied"
+msgstr ""
+
+msgid "User is required"
+msgstr ""
+
+msgid "MINUTES must be an integer"
+msgstr ""
+
+msgid "Invalid rules"
+msgstr ""
+
+msgid "Unknown command"
+msgstr ""
+
+msgid "unknown error"
+msgstr ""
+
+msgid "Error: %(err)s"
+msgstr ""
+
+msgid "No users configured."
+msgstr ""
+
+msgid "%(user)s: used %(usage)d min, extra %(extra)d min, remaining %(remain)d min (limit %(maxday)d min, warn %(warn)d min, notify %(notify)d min, idle %(maxidle)d min)"
+msgstr ""
+
+msgid "%(user)s: used %(usage)d min, extra %(extra)d min, no daily limit (warn %(warn)d min, notify %(notify)d min, idle %(maxidle)d min)"
+msgstr ""
+
+msgid "Usage: tkprctl add-extra USER MINUTES"
+msgstr ""
+
+msgid "OK: %(user)s now has %(extra)d bonus minutes today."
+msgstr ""
+
+msgid "Unknown command: %(cmd)s"
+msgstr ""
+
+# --- tkpr-gui.py ---
+msgid "Rule"
+msgstr ""
+
+msgid "Days"
+msgstr ""
+
+msgid "All days"
+msgstr ""
+
+msgid "Weekdays (Mon–Fri)"
+msgstr ""
+
+msgid "Custom:"
+msgstr ""
+
+msgid "Allowed time"
+msgstr ""
+
+msgid "+ Add interval"
+msgstr ""
+
+msgid "Limits"
+msgstr ""
+
+msgid " min"
+msgstr ""
+
+msgid "no limit"
+msgstr ""
+
+msgid "off"
+msgstr ""
+
+msgid "Daily limit:"
+msgstr ""
+
+msgid "Idle timeout:"
+msgstr ""
+
+msgid "Warn before:"
+msgstr ""
+
+msgid "Notify every:"
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "from"
+msgstr ""
+
+msgid "to"
+msgstr ""
+
+msgid "Interval %(i)d: end must be later than start."
+msgstr ""
+
+msgid "Error"
+msgstr ""
+
+msgid "Select at least one day."
+msgstr ""
+
+msgid "User:"
+msgstr ""
+
+msgid "Refresh"
+msgstr ""
+
+msgid "Bonus:"
+msgstr ""
+
+msgid "+%(n)d min"
+msgstr ""
+
+msgid "−%(n)d min"
+msgstr ""
+
+msgid "User rules:"
+msgstr ""
+
+msgid "Intervals"
+msgstr ""
+
+msgid "Limit"
+msgstr ""
+
+msgid "Idle"
+msgstr ""
+
+msgid "Warn"
+msgstr ""
+
+msgid "Notify"
+msgstr ""
+
+msgid "Edit rule…"
+msgstr ""
+
+msgid "+ Add rule"
+msgstr ""
+
+msgid "Delete rule"
+msgstr ""
+
+msgid "Error talking to daemon: %(err)s"
+msgstr ""
+
+msgid "Error: %(err)s"
+msgstr ""
+
+msgid "[personal]"
+msgstr ""
+
+msgid "[wildcard]"
+msgstr ""
+
+msgid "Users: %(n)d"
+msgid_plural "Users: %(n)d"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Used today: —"
+msgstr ""
+
+msgid "Daily limit: —"
+msgstr ""
+
+msgid "Bonus: —"
+msgstr ""
+
+msgid "Remaining: —"
+msgstr ""
+
+msgid "Used today: %(n)d min"
+msgstr ""
+
+msgid "Daily limit: %(n)d min"
+msgstr ""
+
+msgid "Daily limit: no limit"
+msgstr ""
+
+msgid "Bonus: %(n)d min"
+msgstr ""
+
+msgid "Remaining: %(n)d min"
+msgstr ""
+
+msgid "Select a user."
+msgstr ""
+
+msgid "Bonus updated: extra=%(n)d"
+msgstr ""
+
+msgid "Select a rule in the table."
+msgstr ""
+
+msgid "Rules saved."
+msgstr ""
+
+msgid "Wildcard rules (for all users without a personal rule for today):"
+msgstr ""
+
+msgid "Edit…"
+msgstr ""
+
+msgid "+ Add"
+msgstr ""
+
+msgid "Delete"
+msgstr ""
+
+msgid "Wildcard rules: %(n)d"
+msgid_plural "Wildcard rules: %(n)d"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Select a rule."
+msgstr ""
+
+msgid "Wildcard rules saved."
+msgstr ""
+
+msgid "Tkpr — Parental Control"
+msgstr ""
+
+msgid "Users"
+msgstr ""
+
+msgid "Wildcard rules"
+msgstr ""
+
+msgid "Weekdays"
+msgstr ""
+
+msgid "all day"
+msgstr ""
+
+# --- tkpr-notify.py ---
+msgid "Session will end in %(m)d min.\nSave your work."
+msgstr ""
+
+msgid "OK"
+msgstr ""
+
+msgid "Session will end in %(m)d:%(s)02d\nSave your work."
+msgstr ""

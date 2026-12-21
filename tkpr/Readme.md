@@ -54,6 +54,7 @@ the socket (the "list" command returns a snapshot).
   - python3-utmp
   - xprintidle
   - libnotify-bin
+  - gettext (for building translations at install time)
 
 systemd, logind, elogind are not required. pkexec is not required.
 
@@ -67,15 +68,17 @@ Run as root:
 
 The script will:
 
-1. Install dependencies via apt-get.
+1. Install dependencies via apt-get (including gettext).
 2. Create the "parents" group if missing.
-3. Install binaries to /usr/local/bin/.
-4. Create /etc/tkpr (root:parents 0770) and /etc/tkpr/tkpr.conf
+3. Install the i18n package to /usr/local/lib/tkpr/i18n/.
+4. Install binaries to /usr/local/bin/.
+5. Create /etc/tkpr (root:parents 0770) and /etc/tkpr/tkpr.conf
    from the sample (if missing, root:parents 0660).
-5. Install and enable the sysvinit service /etc/init.d/tkprd.
-6. Install /etc/xdg/autostart/tkpr-notify.desktop for all users.
-7. Install /usr/share/applications/tkpr-gui.desktop for the menu.
-8. Start the daemon.
+6. Build and install translations to /usr/share/locale/.
+7. Install and enable the sysvinit service /etc/init.d/tkprd.
+8. Install /etc/xdg/autostart/tkpr-notify.desktop for all users.
+9. Install /usr/share/applications/tkpr-gui.desktop for the menu.
+10. Start the daemon.
 
 After installation:
 
@@ -105,9 +108,9 @@ Run as root:
 
     sudo ./uninstall.sh
 
-This stops the daemon, removes init scripts, binaries, autostart
-and menu entries, configuration, state, and logs. The "parents"
-group is NOT removed.
+This stops the daemon, removes init scripts, binaries, the i18n
+package, compiled translations, autostart and menu entries,
+configuration, state, and logs. The "parents" group is NOT removed.
 
 ---
 
@@ -156,10 +159,10 @@ part of the configuration file.
 
 The daemon looks up a rule for the user as follows:
 
-1. First, all rules where the user is listed explicitly in USERS
-   are considered, in file order.
-2. Only if no explicit rule matches, rules with "*" in USERS are
+1. All rules where the user is listed explicitly in USERS are
    considered, in file order.
+2. Only if no explicit rule covers the current day, rules with
+   "*" in USERS are considered, in file order.
 
 For the first candidate rule whose TIMES field parses
 successfully, the daemon decides whether the current moment is
@@ -189,18 +192,19 @@ Run:
 The GUI has two tabs:
 
 - **Users**: lists each child user with minutes used today,
-  remaining minutes, and buttons "+30 min" / "-10 min" to adjust
-  bonus time for the current day. A "Refresh" button reloads the
-  list. The list auto-refreshes every 30 seconds.
-- **Rules**: a table editor for /etc/tkpr/tkpr.conf. Columns are
-  TIMES, USERS, MAXIDLE, MAXDAY, WARN, NOTIFY. Buttons: "Add rule",
-  "Delete rule", "Reload", "Save". "Save" validates each row and
-  writes the file atomically. The daemon picks up the change within
-  10 seconds.
+  remaining minutes, and buttons "+15 min", "+30 min", "+60 min",
+  "−10 min" to adjust bonus time for the current day. A "Refresh"
+  button reloads the list. The list auto-refreshes every 30 seconds.
+  Below the card there is a table of the user's personal rules with
+  buttons "Edit rule…", "+ Add rule", "Delete rule".
+- **Wildcard rules**: a table editor for the "*" rules in
+  /etc/tkpr/tkpr.conf. Buttons: "Refresh", "Edit…", "+ Add",
+  "Delete". Changes are written atomically by the daemon on request
+  (`set_rules` / `set_wildcard_rules`).
 
 The GUI runs as the parent user (member of "parents"). It does not
 require root and does not ask for a password. Access to the socket
-and to the config file is granted by group membership.
+is granted by group membership.
 
 ### 6.2 CLI
 
@@ -229,7 +233,8 @@ use the GUI or `sudo nano /etc/tkpr/tkpr.conf`.
 
 All tkprctl commands require the caller to be root or a member of
 the "parents" group. The daemon enforces this via SO_PEERCRED and
-returns "permission denied" otherwise.
+returns "permission denied" (with `code: "permission_denied"`)
+otherwise.
 
 ---
 
@@ -267,7 +272,7 @@ Rule lookup (see section 5.1):
 
 - Explicit rules (user listed by name) are tried first, in file
   order.
-- The "*" wildcard is only used if no explicit rule matches.
+- The "*" wildcard is only used if no explicit rule covers today.
 - The first candidate rule that parses is used; the daemon does
   not fall through to later rules if the candidate is found but
   currently forbidden.
@@ -277,7 +282,7 @@ Consequences:
 - If a rule for the user exists (explicit or "*") and the current
   day/time is outside the allowed intervals, the rule is found
   but forbidden. The daemon starts a FORBIDDEN_GRACE timer
-  (60 seconds) and terminates the session when it expires. This
+  (20 seconds) and terminates the session when it expires. This
   means the user can log in, but cannot use the computer for long.
 - If no rule applies to the user at all, the user is not
   restricted: no quota, no idle timeout, no termination. To
@@ -302,7 +307,7 @@ Termination happens when:
 
 - usage >= quota (daily limit exhausted) - immediate
 - now is outside any allowed interval (rule found but forbidden)
-  after FORBIDDEN_GRACE (60 seconds)
+  after FORBIDDEN_GRACE (20 seconds)
 - idle time >= MAXIDLE + WARN (after an idle warning)
 
 Termination is performed in a separate thread so the main loop
@@ -327,12 +332,15 @@ currently a stub: it does not receive commands from the daemon.
 Periodic notifications and the final warning are delivered by the
 daemon itself.
 
+The notification text is translated on the daemon side into the
+child's language, taken from the child's session environment
+(LC_ALL / LC_MESSAGES / LANG / LANGUAGE). If the child has no
+locale or LANG=C, English is used. The daemon's own log messages
+are always English.
+
 When add-extra is used, last_notify is reset to 0 so the next
 periodic "Time left" notification is sent on the next tick,
-reflecting the new quota. To avoid a race where the main loop
-overwrites a fresh reset with an old timestamp, the main loop
-uses update_last_notify_if_zero: it only writes last_notify if it
-is still 0.
+reflecting the new quota.
 
 ### 7.5 Idle detection
 
@@ -383,8 +391,9 @@ privileges.
 - The config file is root:parents 0660. The directory /etc/tkpr is
   root:parents 0770, so members of "parents" can create a
   temporary file and atomically replace tkpr.conf, while the child
-  (not in "parents") cannot read or write it. The parent GUI reads
-  and writes it directly.
+  (not in "parents") cannot read or write it. The daemon writes the
+  config on request from an authorized client (set_rules /
+  set_wildcard_rules).
 - The child can kill tkpr-notify, but the daemon still enforces
   limits and terminates the session. The agent is a convenience,
   not a control mechanism.
@@ -398,10 +407,12 @@ possible. Do not give the child root access.
 
 | Path                                   | Purpose                          |
 |----------------------------------------|----------------------------------|
-| /usr/local/bin/tkprd                   | Daemon                           |
-| /usr/local/bin/tkprctl                 | CLI utility                      |
-| /usr/local/bin/tkpr-notify             | Session agent (stub)             |
-| /usr/local/bin/tkpr-gui                | Parent GUI                       |
+| /usr/local/bin/tkprd.py                | Daemon                           |
+| /usr/local/bin/tkprctl.py              | CLI utility                      |
+| /usr/local/bin/tkpr-notify.py          | Session agent (stub)             |
+| /usr/local/bin/tkpr-gui.py             | Parent GUI                       |
+| /usr/local/lib/tkpr/i18n/__init__.py   | i18n package (gettext wrapper)   |
+| /usr/share/locale/<lang>/LC_MESSAGES/tkpr.mo | Compiled translations      |
 | /etc/tkpr/                             | Config directory (root:parents 0770) |
 | /etc/tkpr/tkpr.conf                    | Configuration (root:parents 0660)|
 | /etc/init.d/tkprd                      | sysvinit service                 |
@@ -427,7 +438,7 @@ possible. Do not give the child root access.
 - MAXSESS (per-session limit) is not implemented. Only daily limits
   and schedules are supported.
 - When an interval ends, the session is terminated after
-  FORBIDDEN_GRACE (60 seconds), not immediately. This gives the
+  FORBIDDEN_GRACE (20 seconds), not immediately. This gives the
   user a short grace period, but is asymmetric with quota
   exhaustion, which terminates immediately.
 - Bonus minutes added via add-extra are applied to the in-memory
@@ -441,23 +452,95 @@ possible. Do not give the child root access.
   the "first active rule wins" semantics.
 - Empty usernames in USERS (e.g. "child,") are ignored by rule
   lookup but may appear in "list" output as an empty entry.
+- The socket protocol uses 4-byte big-endian length prefix + JSON.
+  All clients (tkprctl, tkpr-gui) must speak the same protocol as
+  the daemon; old clients will not work with a new daemon and vice
+  versa.
+- The pkill -u <user> termination kills all processes of the user,
+  including dbus-daemon / Xorg session helpers. In Devuan without
+  systemd this usually does not prevent the next login (tested with
+  Cinnamon), but it is coarser than killing only the session
+  processes.
+- GUI standard Qt buttons (QMessageBox OK, etc.) may remain in the
+  system language if Qt translations are not installed; tkpr's own
+  buttons (Save, Cancel) are translated via gettext.
 
 ---
 
-## 11. Development
+## 11. Internationalization (i18n)
+
+All user-facing strings (daemon notifications, CLI output, GUI labels)
+are translated using GNU gettext. The translation domain is `tkpr`,
+and compiled `.mo` files are installed to
+`/usr/share/locale/<lang>/LC_MESSAGES/tkpr.mo`.
+
+### 11.1 Layout
+
+    tkpr/
+    |- i18n/__init__.py      # gettext wrapper (domain, locale dir, lang detection)
+    |- locale/tkpr.pot       # translation template (generated by xgettext)
+    |- locale/<lang>.po      # translations
+    |- build-locale.sh       # pot / po / mo helper
+
+At install time `i18n/__init__.py` is copied to
+`/usr/local/lib/tkpr/i18n/__init__.py`, and the scripts
+(`/usr/local/bin/tkprd.py`, `tkprctl.py`, `tkpr-gui.py`, `tkpr-notify.py`)
+add `/usr/local/lib/tkpr` to `sys.path` (with fallback to the script
+directory for running from the repository).
+
+### 11.2 Language selection
+
+- **Daemon notifications**: the language is taken from the child's
+  session environment (`LC_ALL` / `LC_MESSAGES` / `LANG` / `LANGUAGE`,
+  read from `/proc/<pid>/environ` of the graphical session). If the
+  child has `LANG=C` or no locale, English is used. The daemon's own
+  logs are always English.
+- **CLI and GUI**: the language is taken from the parent's environment.
+- **Socket responses**: the daemon returns a machine-readable `code`
+  field (`permission_denied`, `user_required`, `bad_minutes`,
+  `bad_rules`, `unknown_command`, `config_field`, `internal`) along
+  with an English `error` string. `tkprctl` and `tkpr-gui` translate
+  the known codes into the parent's language.
+
+### 11.3 Adding a translation
+
+    ./build-locale.sh pot              # update locale/tkpr.pot
+    msginit --locale=de --input=locale/tkpr.pot --output-file=locale/de.po
+    # edit locale/de.po (poedit / lokalize / manually)
+    ./build-locale.sh mo               # compile to build/locale/de/LC_MESSAGES/tkpr.mo
+    git add locale/de.po && git commit
+
+`install.sh` runs `./build-locale.sh mo` and installs the `.mo` files
+to `/usr/share/locale`. `gettext` is added to the apt-get install list
+in `install.sh`.
+
+### 11.4 Placeholders
+
+Translatable strings use Python `%(name)s` / `%(name)d` formatting
+(for example `"Session will end in %(warn)d min."`). `msgfmt -c`
+verifies that the set of placeholders is preserved in the translation.
+
+---
+
+## 12. Development
 
 Project layout:
 
     tkpr/
-    |- tkprd              # daemon
-    |- tkprctl            # CLI
-    |- tkpr-notify        # session agent (stub)
-    |- tkpr-gui           # parent GUI
-    |- tkpr.conf.sample   # sample config
-    |- install.sh         # installer
-    |- uninstall.sh       # uninstaller
-    |- README.md          # this file
-    |- LICENSE            # AGPL-3.0 text
+    |- tkprd.py              # daemon
+    |- tkprctl.py            # CLI
+    |- tkpr-notify.py        # session agent (stub)
+    |- tkpr-gui.py           # parent GUI
+    |- tkpr.conf.sample      # sample config
+    |- i18n/__init__.py      # gettext wrapper
+    |- locale/
+    |  |- tkpr.pot           # translation template
+    |  |- ru.po              # Russian translation
+    |- build-locale.sh       # translation build helper
+    |- install.sh            # installer
+    |- uninstall.sh          # uninstaller
+    |- README.md             # this file
+    |- LICENSE               # AGPL-3.0 text
 
 All components are written in Python 3 and use PyQt5 for the GUI.
 
@@ -469,7 +552,7 @@ the main loop and the socket server.
 
 ---
 
-## 12. License
+## 13. License
 
 Copyright (C) 2024  tkpr contributors
 

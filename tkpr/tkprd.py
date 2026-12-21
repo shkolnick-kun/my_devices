@@ -22,6 +22,28 @@ import os, sys, time, json, socket, signal, subprocess, datetime, threading, re
 import struct
 import pwd, grp
 
+# --- i18n package path ---
+def _setup_path():
+    try:
+        import i18n  # noqa: F401
+        return
+    except ImportError:
+        pass
+    for p in ("/usr/local/lib/tkpr",):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        import i18n  # noqa: F401
+    except ImportError:
+        sys.stderr.write(
+            "tkpr: cannot find the 'i18n' package. "
+            "Install it to /usr/local/lib/tkpr/i18n or run from the repository.\n"
+        )
+        sys.exit(1)
+
+_setup_path()
+from i18n import translation, get_user_lang
+
 CONF = "/etc/tkpr/tkpr.conf"
 SOCK = "/run/tkpr.sock"
 STATE_FILE = "/var/lib/tkpr/state.json"
@@ -522,7 +544,9 @@ def get_logged_in_users():
     return users
 
 # --- Session environment ---
-def get_display_env(username):
+def get_user_env(username):
+    """Вернуть словарь окружения графической сессии пользователя
+    или None. Используется для DISPLAY/XAUTHORITY/DBUS и для языка."""
     try:
         uid = pwd.getpwnam(username).pw_uid
     except KeyError:
@@ -548,12 +572,26 @@ def get_display_env(username):
                 "DISPLAY": env["DISPLAY"],
                 "XAUTHORITY": env["XAUTHORITY"],
                 "DBUS_SESSION_BUS_ADDRESS": env.get("DBUS_SESSION_BUS_ADDRESS", ""),
+                "LANG": env.get("LANG", ""),
+                "LC_ALL": env.get("LC_ALL", ""),
+                "LC_MESSAGES": env.get("LC_MESSAGES", ""),
+                "LANGUAGE": env.get("LANGUAGE", ""),
             }
             if candidate["DBUS_SESSION_BUS_ADDRESS"]:
                 return candidate
             if best is None:
                 best = candidate
     return best
+
+def get_display_env(username):
+    env = get_user_env(username)
+    if not env:
+        return None
+    return {
+        "DISPLAY": env["DISPLAY"],
+        "XAUTHORITY": env["XAUTHORITY"],
+        "DBUS_SESSION_BUS_ADDRESS": env.get("DBUS_SESSION_BUS_ADDRESS", ""),
+    }
 
 def get_idle_minutes(username):
     env = get_display_env(username)
@@ -613,15 +651,6 @@ def match_intervals(intervals, now):
     return current, nxt
 
 def find_rule(rules, username, now):
-    """Return (rule, interval, next_start, found).
-
-    Members of the 'parents' group are never restricted:
-    return found=False so main_loop skips the user.
-
-    Priority: for the current day, if an explicit rule covers
-    today — only explicit rules are considered (all of them).
-    Otherwise — '*' rules.
-    """
     if _is_parent(username):
         return None, None, None, False
 
@@ -695,10 +724,48 @@ def send_notify(username, title, msg):
         log(f"send_notify: exception for {username}: {e!r}")
         return False
 
+def notify_user(username, event, **kw):
+    """Локализованное уведомление пользователю.
+
+    event: 'time_is_up_terminate', 'idle_warn', 'idle_terminate',
+           'forbidden', 'interval_warn', 'quota_warn', 'periodic'
+    """
+    env = get_user_env(username)
+    lang = get_user_lang(env) if env else None
+    trans = translation(lang)
+    _ = trans.gettext
+
+    if event == "time_is_up_terminate":
+        title = _("Time is up")
+        msg = _("The session will be terminated.")
+    elif event == "idle_warn":
+        title = _("Idle")
+        msg = _("Session will end in %(warn)d min.") % {"warn": kw["warn"]}
+    elif event == "idle_terminate":
+        title = _("Idle")
+        msg = _("Session will be terminated.")
+    elif event == "forbidden":
+        title = _("Forbidden time")
+        msg = _("Session will end in %(grace)d sec.") % {"grace": kw["grace"]}
+    elif event == "interval_warn":
+        title = _("Time is up")
+        msg = _("Allowed interval ends in %(remain)d min.") % {"remain": kw["remain"]}
+    elif event == "quota_warn":
+        title = _("Time left")
+        msg = _("%(remain)d min until daily limit.") % {"remain": kw["remain"]}
+    elif event == "periodic":
+        title = _("Time left")
+        msg = _("%(remain)d min.") % {"remain": kw["remain"]}
+    else:
+        log(f"notify_user: unknown event {event!r}")
+        return False
+
+    return send_notify(username, title, msg)
+
 def _do_terminate(store, username):
     try:
         log(f"TERMINATING {username}")
-        send_notify(username, "Time is up", "The session will be terminated.")
+        notify_user(username, "time_is_up_terminate")
         time.sleep(1)
         try:
             r = subprocess.run(["pkill", "-TERM", "-u", username], timeout=10)
@@ -740,8 +807,6 @@ def main_loop(store):
 
         logged = get_logged_in_users()
 
-        # On a new login, reset last_usage_tick so the first
-        # usage increment is not instantaneous.
         new_logins = logged - prev_logged
         if new_logins:
             log(f"new login(s): {sorted(new_logins)}; "
@@ -760,7 +825,6 @@ def main_loop(store):
         rules = load_conf()
 
         for user in logged:
-            # Parents are not restricted — skip before get_user.
             if _is_parent(user):
                 continue
 
@@ -791,8 +855,7 @@ def main_loop(store):
                 idle = get_idle_minutes(user)
                 if idle is not None and idle >= r["maxidle"]:
                     if user not in warned_idle:
-                        send_notify(user, "Idle",
-                                    f"Session will end in {warn} min.")
+                        notify_user(user, "idle_warn", warn=warn)
                         warned_idle.add(user)
                     if idle >= r["maxidle"] + warn:
                         request_terminate(store, user)
@@ -807,7 +870,7 @@ def main_loop(store):
                 fs = us2.get("forbidden_since") or 0
                 if not fs:
                     store.update(user, forbidden_since=time.time())
-                    send_notify(user, "Forbidden time", f"Session will end in {FORBIDDEN_GRACE} sec.")
+                    notify_user(user, "forbidden", grace=FORBIDDEN_GRACE)
                 elif time.time() - fs >= FORBIDDEN_GRACE:
                     request_terminate(store, user)
                     store.update(user, forbidden_since=0)
@@ -828,15 +891,13 @@ def main_loop(store):
             if interval_end - t <= warn and interval_end >= t:
                 if warned_interval.get(user) != interval_end:
                     remain = interval_end - t
-                    send_notify(user, "Time is up",
-                                f"Allowed interval ends in {remain} min.")
+                    notify_user(user, "interval_warn", remain=remain)
                     warned_interval[user] = interval_end
 
             # --- quota warning ---
             if quota is not None and quota - usage <= warn and usage < quota:
                 if user not in warned_quota:
-                    send_notify(user, "Time left",
-                                f"{quota - usage} min until daily limit.")
+                    notify_user(user, "quota_warn", remain=quota - usage)
                     warned_quota.add(user)
             elif quota is not None and quota - usage > warn:
                 warned_quota.discard(user)
@@ -844,8 +905,7 @@ def main_loop(store):
             # --- periodic notify ---
             if r["notify"] > 0 and quota is not None:
                 if time.time() - us["last_notify"] >= r["notify"] * 60:
-                    send_notify(user, "Time left",
-                                f"{max(0, quota - usage)} min.")
+                    notify_user(user, "periodic", remain=max(0, quota - usage))
                     store.update(user, last_notify=time.time())
 
         store.flush()
@@ -918,7 +978,8 @@ def socket_server(store):
             if not is_authorized(uid):
                 log(f"socket_server: permission denied for uid={uid}")
                 try:
-                    _send_msg(conn, {"ok": False, "error": "permission denied"})
+                    _send_msg(conn, {"ok": False, "code": "permission_denied",
+                                     "error": "permission denied"})
                 except Exception:
                     pass
                 continue
@@ -927,7 +988,7 @@ def socket_server(store):
             if req is None:
                 continue
             cmd = req.get("cmd")
-            resp = {"ok": False}
+            resp = {"ok": False, "code": "unknown", "error": "unknown error"}
 
             if cmd == "list":
                 snap = store.snapshot()
@@ -954,22 +1015,35 @@ def socket_server(store):
                         "wildcard_present": wildcard_present}
 
             elif cmd == "add_extra":
-                user = req["user"]
-                mins = int(req["minutes"])
-                new_extra = store.add_extra(user, mins)
-                store.flush(force=True)
-                resp = {"ok": True, "extra": new_extra}
+                user = req.get("user")
+                mins = req.get("minutes")
+                if not user:
+                    resp = {"ok": False, "code": "user_required",
+                            "error": "user required"}
+                else:
+                    try:
+                        mins = int(mins)
+                    except (TypeError, ValueError):
+                        resp = {"ok": False, "code": "bad_minutes",
+                                "error": "minutes must be an integer"}
+                        mins = None
+                    if mins is not None:
+                        new_extra = store.add_extra(user, mins)
+                        store.flush(force=True)
+                        resp = {"ok": True, "extra": new_extra}
 
             elif cmd == "users":
                 try:
                     resp = {"ok": True, "users": list_system_users()}
                 except Exception as e:
-                    resp = {"ok": False, "error": str(e)}
+                    resp = {"ok": False, "code": "internal",
+                            "error": str(e)}
 
             elif cmd == "get_rules":
                 user = req.get("user")
                 if not user:
-                    resp = {"ok": False, "error": "user required"}
+                    resp = {"ok": False, "code": "user_required",
+                            "error": "user required"}
                 else:
                     resp = {"ok": True, "rules": get_rules_from_conf(user)}
 
@@ -977,20 +1051,24 @@ def socket_server(store):
                 user = req.get("user")
                 rules = req.get("rules")
                 if not user:
-                    resp = {"ok": False, "error": "user required"}
+                    resp = {"ok": False, "code": "user_required",
+                            "error": "user required"}
                 elif not isinstance(rules, list):
-                    resp = {"ok": False, "error": "rules must be a list"}
+                    resp = {"ok": False, "code": "bad_rules",
+                            "error": "rules must be a list"}
                 else:
                     times_list, err = set_rules_in_conf(user, rules)
                     if err:
-                        resp = {"ok": False, "error": err}
+                        resp = {"ok": False, "code": "bad_rules",
+                                "error": err}
                     else:
                         resp = {"ok": True, "times": times_list}
 
             elif cmd == "delete_rules":
                 user = req.get("user")
                 if not user:
-                    resp = {"ok": False, "error": "user required"}
+                    resp = {"ok": False, "code": "user_required",
+                            "error": "user required"}
                 else:
                     removed = delete_rules_in_conf(user)
                     resp = {"ok": True, "removed": removed}
@@ -1001,25 +1079,29 @@ def socket_server(store):
             elif cmd == "set_wildcard_rules":
                 rules = req.get("rules")
                 if not isinstance(rules, list):
-                    resp = {"ok": False, "error": "rules must be a list"}
+                    resp = {"ok": False, "code": "bad_rules",
+                            "error": "rules must be a list"}
                 else:
                     times_list, err = set_wildcard_rules_in_conf(rules)
                     if err:
-                        resp = {"ok": False, "error": err}
+                        resp = {"ok": False, "code": "bad_rules",
+                                "error": err}
                     else:
                         resp = {"ok": True, "times": times_list}
 
             elif cmd == "set_notify":
-                resp = {"ok": False,
+                resp = {"ok": False, "code": "config_field",
                         "error": "NOTIFY is a config field; edit tkpr.conf"}
 
             else:
-                resp = {"ok": False, "error": f"unknown command: {cmd!r}"}
+                resp = {"ok": False, "code": "unknown_command",
+                        "error": f"unknown command: {cmd!r}"}
 
             _send_msg(conn, resp)
         except Exception as e:
             try:
-                _send_msg(conn, {"ok": False, "error": str(e)})
+                _send_msg(conn, {"ok": False, "code": "internal",
+                                 "error": str(e)})
             except Exception:
                 pass
         finally:

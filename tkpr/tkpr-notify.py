@@ -19,20 +19,47 @@
 # <https://www.gnu.org/licenses/>.
 
 import sys, os, signal
+
+# --- i18n package path ---
+def _setup_path():
+    try:
+        import i18n  # noqa: F401
+        return
+    except ImportError:
+        pass
+    for p in ("/usr/local/lib/tkpr",):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        import i18n  # noqa: F401
+    except ImportError:
+        sys.stderr.write(
+            "tkpr-notify: cannot find the 'i18n' package. "
+            "Install it to /usr/local/lib/tkpr/i18n or run from the repository.\n"
+        )
+        sys.exit(1)
+
+_setup_path()
+import i18n as _i18n
+
+_trans = _i18n.setup()
+_ = _trans.gettext
+
 from PyQt5.QtWidgets import QApplication, QDialog, QVBoxLayout, QLabel, QPushButton
 from PyQt5.QtCore import QTimer, Qt
 
 class WarnDialog(QDialog):
     def __init__(self, minutes=5):
         super().__init__()
-        self.setWindowTitle("Time is up")
+        self.setWindowTitle(_("Time is up"))
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.Dialog)
         self.setFixedSize(400, 200)
         layout = QVBoxLayout()
-        self.label = QLabel(f"Session will end in {minutes} min.\nSave your work.")
+        self.label = QLabel(_("Session will end in %(m)d min.\nSave your work.")
+                            % {"m": minutes})
         self.label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.label)
-        btn = QPushButton("OK")
+        btn = QPushButton(_("OK"))
         btn.clicked.connect(self.accept)
         layout.addWidget(btn)
         self.setLayout(layout)
@@ -40,13 +67,15 @@ class WarnDialog(QDialog):
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000)
+
     def tick(self):
         self.remaining -= 1
         if self.remaining <= 0:
             self.accept()
             return
         m, s = divmod(self.remaining, 60)
-        self.label.setText(f"Session will end in {m}:{s:02d}\nSave your work.")
+        self.label.setText(_("Session will end in %(m)d:%(s)02d\nSave your work.")
+                           % {"m": m, "s": s})
 
 def show_dialog(signum, frame):
     app = QApplication.instance() or QApplication(sys.argv)
@@ -57,7 +86,6 @@ if __name__ == "__main__":
     signal.signal(signal.SIGUSR1, show_dialog)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    # Just wait for signals; for real operation an event loop is needed.
-    # In the simplified version the agent is not needed if the daemon kills
-    # the session itself. Left as a stub.
+    # Stub: the daemon currently sends notifications via notify-send.
+    # The agent is kept for future structured events.
     sys.exit(app.exec_())

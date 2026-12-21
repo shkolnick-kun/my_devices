@@ -1,0 +1,321 @@
+# Russian translation for tkpr.
+# Copyright (C) 2024  tkpr contributors
+# This file is distributed under the same license as the tkpr package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: tkpr\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2024-01-01 00:00+0000\n"
+"PO-Revision-Date: 2024-01-01 00:00+0000\n"
+"Last-Translator: tkpr contributors\n"
+"Language-Team: Russian\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+# --- tkprd.py: notifications ---
+msgid "Time is up"
+msgstr "Время вышло"
+
+msgid "The session will be terminated."
+msgstr "Сессия будет завершена."
+
+msgid "Idle"
+msgstr "Простой"
+
+msgid "Session will end in %(warn)d min."
+msgstr "Сессия завершится через %(warn)d мин."
+
+msgid "Session will be terminated."
+msgstr "Сессия будет завершена."
+
+msgid "Forbidden time"
+msgstr "Запрещённое время"
+
+msgid "Session will end in %(grace)d sec."
+msgstr "Сессия завершится через %(grace)d сек."
+
+msgid "Allowed interval ends in %(remain)d min."
+msgstr "Разрешённый интервал закончится через %(remain)d мин."
+
+msgid "Time left"
+msgstr "Осталось времени"
+
+msgid "%(remain)d min until daily limit."
+msgstr "До дневного лимита осталось %(remain)d мин."
+
+msgid "%(remain)d min."
+msgstr "Осталось %(remain)d мин."
+
+# --- tkprctl.py ---
+msgid "Usage:"
+msgstr "Использование:"
+
+msgid "Options:"
+msgstr "Параметры:"
+
+msgid "  --json   print raw JSON instead of human-readable text"
+msgstr "  --json   вывести сырой JSON вместо текста"
+
+msgid "Note: NOTIFY is a config field. Edit /etc/tkpr/tkpr.conf"
+msgstr "Примечание: NOTIFY — поле конфигурации. Отредактируйте /etc/tkpr/tkpr.conf,"
+
+msgid "      to change the periodic notification interval."
+msgstr "      чтобы изменить интервал периодических уведомлений."
+
+msgid "Permission denied"
+msgstr "Доступ запрещён"
+
+msgid "User is required"
+msgstr "Не указан пользователь"
+
+msgid "MINUTES must be an integer"
+msgstr "MINUTES должно быть целым числом"
+
+msgid "Invalid rules"
+msgstr "Некорректные правила"
+
+msgid "Unknown command"
+msgstr "Неизвестная команда"
+
+msgid "unknown error"
+msgstr "неизвестная ошибка"
+
+msgid "Error: %(err)s"
+msgstr "Ошибка: %(err)s"
+
+msgid "No users configured."
+msgstr "Пользователи не настроены."
+
+msgid "%(user)s: used %(usage)d min, extra %(extra)d min, remaining %(remain)d min (limit %(maxday)d min, warn %(warn)d min, notify %(notify)d min, idle %(maxidle)d min)"
+msgstr "%(user)s: использовано %(usage)d мин, бонус %(extra)d мин, осталось %(remain)d мин (лимит %(maxday)d мин, предупреждение %(warn)d мин, уведомление %(notify)d мин, простой %(maxidle)d мин)"
+
+msgid "%(user)s: used %(usage)d min, extra %(extra)d min, no daily limit (warn %(warn)d min, notify %(notify)d min, idle %(maxidle)d min)"
+msgstr "%(user)s: использовано %(usage)d мин, бонус %(extra)d мин, без дневного лимита (предупреждение %(warn)d мин, уведомление %(notify)d мин, простой %(maxidle)d мин)"
+
+msgid "Usage: tkprctl add-extra USER MINUTES"
+msgstr "Использование: tkprctl add-extra ПОЛЬЗОВАТЕЛЬ МИНУТЫ"
+
+msgid "OK: %(user)s now has %(extra)d bonus minutes today."
+msgstr "Готово: у %(user)s теперь %(extra)d бонусных минут на сегодня."
+
+msgid "Unknown command: %(cmd)s"
+msgstr "Неизвестная команда: %(cmd)s"
+
+# --- tkpr-gui.py ---
+msgid "Rule"
+msgstr "Правило"
+
+msgid "Days"
+msgstr "Дни"
+
+msgid "All days"
+msgstr "Все дни"
+
+msgid "Weekdays (Mon–Fri)"
+msgstr "Будни (Пн–Пт)"
+
+msgid "Custom:"
+msgstr "Выбрать:"
+
+msgid "Allowed time"
+msgstr "Разрешённое время"
+
+msgid "+ Add interval"
+msgstr "+ Добавить интервал"
+
+msgid "Limits"
+msgstr "Ограничения"
+
+msgid " min"
+msgstr " мин"
+
+msgid "no limit"
+msgstr "без лимита"
+
+msgid "off"
+msgstr "выкл"
+
+msgid "Daily limit:"
+msgstr "Дневной лимит:"
+
+msgid "Idle timeout:"
+msgstr "Таймаут простоя:"
+
+msgid "Warn before:"
+msgstr "Предупреждать за:"
+
+msgid "Notify every:"
+msgstr "Уведомлять каждые:"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "from"
+msgstr "с"
+
+msgid "to"
+msgstr "до"
+
+msgid "Interval %(i)d: end must be later than start."
+msgstr "Интервал %(i)d: конец должен быть позже начала."
+
+msgid "Error"
+msgstr "Ошибка"
+
+msgid "Select at least one day."
+msgstr "Выберите хотя бы один день."
+
+msgid "User:"
+msgstr "Пользователь:"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Bonus:"
+msgstr "Бонус:"
+
+msgid "+%(n)d min"
+msgstr "+%(n)d мин"
+
+msgid "−%(n)d min"
+msgstr "−%(n)d мин"
+
+msgid "User rules:"
+msgstr "Правила пользователя:"
+
+msgid "Intervals"
+msgstr "Интервалы"
+
+msgid "Limit"
+msgstr "Лимит"
+
+msgid "Idle"
+msgstr "Простой"
+
+msgid "Warn"
+msgstr "Предупр."
+
+msgid "Notify"
+msgstr "Уведомл."
+
+msgid "Edit rule…"
+msgstr "Изменить правило…"
+
+msgid "+ Add rule"
+msgstr "+ Добавить правило"
+
+msgid "Delete rule"
+msgstr "Удалить правило"
+
+msgid "Error talking to daemon: %(err)s"
+msgstr "Ошибка связи с демоном: %(err)s"
+
+msgid "Error: %(err)s"
+msgstr "Ошибка: %(err)s"
+
+msgid "[personal]"
+msgstr "[личное]"
+
+msgid "[wildcard]"
+msgstr "[общее]"
+
+msgid "Users: %(n)d"
+msgid_plural "Users: %(n)d"
+msgstr[0] "Пользователей: %(n)d"
+msgstr[1] "Пользователей: %(n)d"
+msgstr[2] "Пользователей: %(n)d"
+
+msgid "Used today: —"
+msgstr "Использовано сегодня: —"
+
+msgid "Daily limit: —"
+msgstr "Дневной лимит: —"
+
+msgid "Bonus: —"
+msgstr "Бонус: —"
+
+msgid "Remaining: —"
+msgstr "Осталось: —"
+
+msgid "Used today: %(n)d min"
+msgstr "Использовано сегодня: %(n)d мин"
+
+msgid "Daily limit: %(n)d min"
+msgstr "Дневной лимит: %(n)d мин"
+
+msgid "Daily limit: no limit"
+msgstr "Дневной лимит: без лимита"
+
+msgid "Bonus: %(n)d min"
+msgstr "Бонус: %(n)d мин"
+
+msgid "Remaining: %(n)d min"
+msgstr "Осталось: %(n)d мин"
+
+msgid "Select a user."
+msgstr "Выберите пользователя."
+
+msgid "Bonus updated: extra=%(n)d"
+msgstr "Бонус обновлён: extra=%(n)d"
+
+msgid "Select a rule in the table."
+msgstr "Выберите правило в таблице."
+
+msgid "Rules saved."
+msgstr "Правила сохранены."
+
+msgid "Wildcard rules (for all users without a personal rule for today):"
+msgstr "Общие правила (для всех пользователей без личного правила на сегодня):"
+
+msgid "Edit…"
+msgstr "Изменить…"
+
+msgid "+ Add"
+msgstr "+ Добавить"
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Wildcard rules: %(n)d"
+msgid_plural "Wildcard rules: %(n)d"
+msgstr[0] "Общих правил: %(n)d"
+msgstr[1] "Общих правил: %(n)d"
+msgstr[2] "Общих правил: %(n)d"
+
+msgid "Select a rule."
+msgstr "Выберите правило."
+
+msgid "Wildcard rules saved."
+msgstr "Общие правила сохранены."
+
+msgid "Tkpr — Parental Control"
+msgstr "Tkpr — Родительский контроль"
+
+msgid "Users"
+msgstr "Пользователи"
+
+msgid "Wildcard rules"
+msgstr "Общие правила"
+
+msgid "Weekdays"
+msgstr "Будни"
+
+msgid "all day"
+msgstr "весь день"
+
+# --- tkpr-notify.py ---
+msgid "Session will end in %(m)d min.\nSave your work."
+msgstr "Сессия завершится через %(m)d мин.\nСохраните работу."
+
+msgid "OK"
+msgstr "ОК"
+
+msgid "Session will end in %(m)d:%(s)02d\nSave your work."
+msgstr "Сессия завершится через %(m)d:%(s)02d\nСохраните работу."

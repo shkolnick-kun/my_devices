@@ -27,6 +27,9 @@ update-rc.d -f tkprd remove 2>/dev/null || true
 rm -f /etc/init.d/tkprd
 rm -f /usr/local/bin/tkprd.py /usr/local/bin/tkprctl.py \
       /usr/local/bin/tkpr-notify.py /usr/local/bin/tkpr-gui.py
+rm -rf /usr/local/lib/tkpr/i18n
+rmdir /usr/local/lib/tkpr 2>/dev/null || true
+rm -rf /usr/share/locale/*/LC_MESSAGES/tkpr.mo
 rm -f /etc/xdg/autostart/tkpr-notify.desktop
 rm -f /usr/share/applications/tkpr-gui.desktop
 rm -f /run/tkpr.sock /run/tkprd.pid
