@@ -57,6 +57,8 @@ def _get_parents_gid():
     return _PARENTS_GID
 
 def _is_parent(username):
+    if not username or not isinstance(username, str):
+        return False
     parents_gid = _get_parents_gid()
     if parents_gid is None:
         return False
@@ -503,14 +505,18 @@ def get_logged_in_users():
             if not entry:
                 break
             if entry.get("ut_type") == USER_PROCESS:
-                users.add(entry.get("ut_user"))
+                name = entry.get("ut_user")
+                if name:
+                    users.add(name)
         rec.endutent()
     except Exception:
         try:
             out = subprocess.check_output(["who"], text=True)
             for line in out.splitlines():
                 if line.strip():
-                    users.add(line.split()[0])
+                    name = line.split()[0]
+                    if name:
+                        users.add(name)
         except Exception:
             pass
     return users
@@ -864,6 +870,31 @@ def is_authorized(uid):
         return False
     return parents_gid in os.getgrouplist(user.pw_name, user.pw_gid)
 
+def _recv_exact(conn, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
+def _recv_msg(conn):
+    hdr = _recv_exact(conn, 4)
+    if hdr is None:
+        return None
+    (length,) = struct.unpack(">I", hdr)
+    if length == 0 or length > 16 * 1024 * 1024:
+        raise ValueError(f"bad message length: {length}")
+    payload = _recv_exact(conn, length)
+    if payload is None:
+        return None
+    return json.loads(payload.decode())
+
+def _send_msg(conn, obj):
+    payload = json.dumps(obj).encode()
+    conn.sendall(struct.pack(">I", len(payload)) + payload)
+
 def socket_server(store):
     try:
         os.unlink(SOCK)
@@ -887,14 +918,14 @@ def socket_server(store):
             if not is_authorized(uid):
                 log(f"socket_server: permission denied for uid={uid}")
                 try:
-                    conn.send(json.dumps({"ok": False,
-                                          "error": "permission denied"}).encode())
+                    _send_msg(conn, {"ok": False, "error": "permission denied"})
                 except Exception:
                     pass
                 continue
 
-            data = conn.recv(65536).decode()
-            req = json.loads(data)
+            req = _recv_msg(conn)
+            if req is None:
+                continue
             cmd = req.get("cmd")
             resp = {"ok": False}
 
@@ -985,10 +1016,10 @@ def socket_server(store):
             else:
                 resp = {"ok": False, "error": f"unknown command: {cmd!r}"}
 
-            conn.send(json.dumps(resp).encode())
+            _send_msg(conn, resp)
         except Exception as e:
             try:
-                conn.send(json.dumps({"ok": False, "error": str(e)}).encode())
+                _send_msg(conn, {"ok": False, "error": str(e)})
             except Exception:
                 pass
         finally:

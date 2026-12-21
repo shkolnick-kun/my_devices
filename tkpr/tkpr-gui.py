@@ -18,7 +18,7 @@
 # License along with this program.  If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os, sys, json, socket
+import os, sys, json, socket, struct
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QComboBox, QPushButton, QLabel, QDialog, QDialogButtonBox,
@@ -36,16 +36,32 @@ DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
 DAY_LABELS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
 
 # --- Socket ---
+def _recv_exact(s, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
 def send(req, timeout=5):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
         s.connect(SOCK)
-        s.sendall(json.dumps(req).encode())
-        data = s.recv(65536).decode()
+        payload = json.dumps(req).encode()
+        s.sendall(struct.pack(">I", len(payload)) + payload)
+        hdr = _recv_exact(s, 4)
+        if hdr is None:
+            raise RuntimeError("connection closed by daemon")
+        (length,) = struct.unpack(">I", hdr)
+        data = _recv_exact(s, length)
+        if data is None:
+            raise RuntimeError("connection closed by daemon")
     finally:
         s.close()
-    return json.loads(data)
+    return json.loads(data.decode())
 
 # --- Time helpers ---
 def minutes_to_qtime(m):

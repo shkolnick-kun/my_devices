@@ -18,17 +18,35 @@
 # License along with this program.  If not, see
 # <https://www.gnu.org/licenses/>.
 
-import sys, json, socket
+import sys, json, socket, struct
 
 SOCK = "/run/tkpr.sock"
+
+def _recv_exact(s, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
 
 def send(req):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.connect(SOCK)
-    s.send(json.dumps(req).encode())
-    data = s.recv(65536).decode()
-    s.close()
-    return json.loads(data)
+    try:
+        payload = json.dumps(req).encode()
+        s.sendall(struct.pack(">I", len(payload)) + payload)
+        hdr = _recv_exact(s, 4)
+        if hdr is None:
+            raise RuntimeError("connection closed by daemon")
+        (length,) = struct.unpack(">I", hdr)
+        data = _recv_exact(s, length)
+        if data is None:
+            raise RuntimeError("connection closed by daemon")
+    finally:
+        s.close()
+    return json.loads(data.decode())
 
 def usage():
     print("Usage:")
